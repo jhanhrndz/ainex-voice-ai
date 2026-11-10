@@ -104,6 +104,8 @@ class InteractiveVoiceSimulationServer:
         visual: bool = False,
         scene_xml_path: Optional[Union[str, Path]] = None,
         base_pose: str = "walk_ready",
+        with_camera: bool = False,
+        camera_port: int = 8080,
     ) -> None:
         if host not in ALLOWED_LOOPBACK_HOSTS:
             raise ValueError(
@@ -114,6 +116,8 @@ class InteractiveVoiceSimulationServer:
         self.port = int(port)
         self.visual = bool(visual)
         self.base_pose_name = base_pose
+        self.with_camera = bool(with_camera)
+        self.camera_port = int(camera_port)
 
         # Assets & paths
         self.scene_xml_path = Path(scene_xml_path or (ASSETS_DIR / "scene.xml"))
@@ -143,6 +147,18 @@ class InteractiveVoiceSimulationServer:
         self._command_queue: queue.Queue[str] = queue.Queue()
         self._robot_status: str = "STANDBY"  # "STANDBY", "WALKING", "ACTION", "STOPPED"
         self._current_command: str = ""
+
+        # Synthetic Camera Server
+        self.camera_server: Optional[Any] = None
+        if self.with_camera:
+            from sim_mujoco.bridge.synthetic_camera_server import SyntheticCameraServer
+            self.camera_server = SyntheticCameraServer(
+                model=self._model,
+                data=self._data,
+                host=self.host,
+                port=self.camera_port,
+                lock=self._lock,
+            )
         self._head_pulses: Dict[int, int] = {23: 500, 24: 500}
         self._current_target_pulses: Dict[int, float] = {}
 
@@ -200,6 +216,10 @@ class InteractiveVoiceSimulationServer:
     @property
     def model(self) -> mujoco.MjModel:
         return self._model
+
+    @property
+    def lock(self) -> threading.RLock:
+        return self._lock
 
     @property
     def data(self) -> mujoco.MjData:
@@ -624,6 +644,9 @@ class InteractiveVoiceSimulationServer:
             )
             self._physics_thread.start()
 
+        if self.camera_server is not None:
+            self.camera_server.start()
+
         logger.info(
             "InteractiveVoiceSimulationServer listening on %s:%d (visual=%s)",
             self.host,
@@ -657,6 +680,9 @@ class InteractiveVoiceSimulationServer:
         if self._physics_thread is not None and self._physics_thread != threading.current_thread():
             self._physics_thread.join(timeout=1.0)
             self._physics_thread = None
+
+        if self.camera_server is not None:
+            self.camera_server.stop()
 
     def serve_forever(self) -> None:
         """Run the server main loop (interactive 3D viewer if visual=True)."""
@@ -754,12 +780,25 @@ def main() -> None:
         action="store_true",
         help="Run in headless mode without passive 3D viewer.",
     )
+    parser.add_argument(
+        "--with-camera",
+        action="store_true",
+        help="Also run synthetic camera HTTP streaming server on port 8080.",
+    )
+    parser.add_argument(
+        "--camera-port",
+        type=int,
+        default=8080,
+        help="Port for synthetic camera HTTP server (default 8080).",
+    )
     args = parser.parse_args()
 
     server = InteractiveVoiceSimulationServer(
         host=args.host,
         port=args.port,
         visual=not args.headless,
+        with_camera=args.with_camera,
+        camera_port=args.camera_port,
     )
     try:
         server.serve_forever()

@@ -194,6 +194,7 @@
           <joint name="head_tilt" class="hx12h" axis="0 -1 0"/>
           <geom class="visual_accent" mesh="head_tilt_link"/>
           <geom name="head_col" class="collision" type="sphere" pos="0.010 0.0185 0.022" size="0.028"/>
+          <camera name="head_cam" pos="0.038068 0.018573 0.016398" xyaxes="0 -1 0 0 0 1" fovy="60"/>
         </body>
       </body>
 
