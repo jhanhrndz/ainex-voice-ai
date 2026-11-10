@@ -1,0 +1,127 @@
+{
+  "system_info": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "python_version": "3.13.14",
+    "mujoco_version": "4.0.0",
+    "cpu_count_logical": 8
+  },
+  "model_verification": {
+    "urdf_loads_cleanly": true,
+    "urdf_joints_count": 24,
+    "scene_xml_loads_cleanly": true,
+    "scene_total_joints": 25,
+    "scene_actuated_joints": 24,
+    "scene_nq": 31,
+    "scene_nv": 30,
+    "scene_nsensor": 7,
+    "total_mass_kg": 2.347498
+  },
+  "standing_stability_5s_gravity": [
+    {
+      "pose_name": "stand_d6a",
+      "profile": "hiwonder_urdf_raw",
+      "init_root_z_m": 0.2346,
+      "final_root_z_m": 0.2345,
+      "final_rpy_deg": [
+        0.0,
+        0.43,
+        -0.0
+      ],
+      "max_roll_deg": 0.01,
+      "max_pitch_deg": 0.43,
+      "mean_steady_ground_fz_N": 23.03,
+      "expected_weight_N": 23.03,
+      "max_steady_joint_error_ticks": 1.36,
+      "max_steady_joint_error_deg": 0.328,
+      "self_collisions_total_steps": 0,
+      "standing_stable": true
+    },
+    {
+      "pose_name": "init_pose",
+      "profile": "hiwonder_urdf_raw",
+      "init_root_z_m": 0.2077,
+      "final_root_z_m": 0.2073,
+      "final_rpy_deg": [
+        0.0,
+        9.96,
+        0.0
+      ],
+      "max_roll_deg": 0.0,
+      "max_pitch_deg": 9.96,
+      "mean_steady_ground_fz_N": 23.03,
+      "expected_weight_N": 23.03,
+      "max_steady_joint_error_ticks": 1.93,
+      "max_steady_joint_error_deg": 0.464,
+      "self_collisions_total_steps": 0,
+      "standing_stable": true
+    },
+    {
+      "pose_name": "walk_ready",
+      "profile": "hiwonder_urdf_raw",
+      "init_root_z_m": 0.2078,
+      "final_root_z_m": 0.2074,
+      "final_rpy_deg": [
+        0.0,
+        9.97,
+        0.0
+      ],
+      "max_roll_deg": 0.0,
+      "max_pitch_deg": 9.97,
+      "mean_steady_ground_fz_N": 23.03,
+      "expected_weight_N": 23.03,
+      "max_steady_joint_error_ticks": 1.93,
+      "max_steady_joint_error_deg": 0.464,
+      "self_collisions_total_steps": 0,
+      "standing_stable": true
+    },
+    {
+      "pose_name": "nelson_rest",
+      "profile": "nelson_empirical",
+      "init_root_z_m": 0.2078,
+      "final_root_z_m": 0.2074,
+      "final_rpy_deg": [
+        0.0,
+        12.14,
+        0.0
+      ],
+      "max_roll_deg": 0.0,
+      "max_pitch_deg": 12.14,
+      "mean_steady_ground_fz_N": 23.03,
+      "expected_weight_N": 23.03,
+      "max_steady_joint_error_ticks": 1.91,
+      "max_steady_joint_error_deg": 0.458,
+      "self_collisions_total_steps": 0,
+      "standing_stable": true
+    }
+  ],
+  "empirical_benchmarks": {
+    "1_envs": {
+      "num_envs": 1,
+      "headless_sequential_steps_per_sec": 15994.0,
+      "headless_sequential_realtime_factor": 31.99,
+      "headless_threaded_steps_per_sec": 17065.3,
+      "headless_threaded_realtime_factor": 34.13,
+      "visual_offscreen_50hz_steps_per_sec": 227.9,
+      "visual_offscreen_rendered_frames_per_sec": 22.8
+    },
+    "4_envs": {
+      "num_envs": 4,
+      "headless_sequential_steps_per_sec": 20043.7,
+      "headless_sequential_realtime_factor": 40.09,
+      "headless_threaded_steps_per_sec": 35436.7,
+      "headless_threaded_realtime_factor": 70.87,
+      "visual_offscreen_50hz_steps_per_sec": 326.8,
+      "visual_offscreen_rendered_frames_per_sec": 32.7
+    },
+    "8_envs": {
+      "num_envs": 8,
+      "headless_sequential_steps_per_sec": 19686.4,
+      "headless_sequential_realtime_factor": 39.37,
+      "headless_threaded_steps_per_sec": 35223.5,
+      "headless_threaded_realtime_factor": 70.45,
+      "visual_offscreen_50hz_steps_per_sec": 335.3,
+      "visual_offscreen_rendered_frames_per_sec": 33.5
+    }
+  },
+  "validation_gallery_image": "C:\\Users\\jchrn\\Documents\\Trabajos\\AudacIA\\ainex-voice-ai\\sim_mujoco\\logs\\phase1_poses_validation.png"
+}

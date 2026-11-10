@@ -1,0 +1,535 @@
+# ==============================================================================
+# AiNex 24-DOF Digital Twin - Verifiable Servo Calibration Table
+# ==============================================================================
+# Sources cross-referenced:
+# 1. ainex_driver/ainex_kinematics/config/servo_controller.yaml (ID, init, min, max)
+# 2. ainex_driver/ainex_kinematics/config/init_pose.yaml (Default standing radians)
+# 3. ainex_driver/ainex_kinematics/src/ainex_kinematics/ainex_controller.py (joint_index & hip_yaw range checks)
+# 4. action_groups/walk_ready.d6a & stand.d6a (SQLite factory pulse tables)
+# 5. robot_embedded/custom_actions/*.py & KINEMATICS_AND_HARDWARE.md (Nelson's empirical actions)
+#
+# Conversion Law:
+#   RAD_PER_TICK = (240.0 * pi / 180.0) / 1000.0 = 0.0041887902047863905 rad/tick
+#   TICKS_PER_RAD = 1000.0 / (240.0 * pi / 180.0) = 238.73241463784303 ticks/rad
+#   q_urdf [rad] = urdf_sign * (pulse + offset_ticks - init_pulse) * RAD_PER_TICK
+#   pulse [ticks] = round(init_pulse - offset_ticks + (q_urdf / (urdf_sign * RAD_PER_TICK)))
+#
+# Known Firmware Bug Documented:
+#   In Hiwonder's original `servo_controller.yaml`, `joint21` (l_gripper) declares `id: 21`,
+#   which is missing from `connected_ids` at the top of `controller_1` (which erroneously lists `22` twice).
+#   Here all 24 IDs (1..24) are properly registered.
+# ==============================================================================
+
+metadata:
+  robot_name: "Hiwonder AiNex (Nelson)"
+  total_servos: 24
+  pulse_range_ticks: [0, 1000]
+  mechanical_span_deg: 240.0
+  deg_per_tick: 0.24
+  rad_per_tick: 0.0041887902047863905
+  ticks_per_rad: 238.73241463784303
+  default_profile: "nelson_empirical"
+
+# Supported kinematic profiles for upper-body joints (IDs 17, 18, 19, 20):
+# - "nelson_empirical": Matches `KINEMATICS_AND_HARDWARE.md`, `ui_ainex.py`, and all 9 scripts in
+#   `robot_embedded/custom_actions/*.py`, where ID 17/18 drives the elbow flexion hinge (`l_el_yaw`/`r_el_yaw`
+#   in URDF, straight at 500) and ID 19/20 drives the axial humeral rotation (`l_el_pitch`/`r_el_pitch`
+#   in URDF, neutral at 70 / 930).
+# - "hiwonder_urdf_raw": Raw `servo_controller.yaml` mapping (`17->l_el_pitch`, `18->r_el_pitch`,
+#   `19->l_el_yaw`, `20->r_el_yaw`) used by factory `.d6a` SQLite action groups.
+profiles:
+  nelson_empirical:
+    description: "Empirical mapping used by Nelson's custom_actions/*.py and ui_ainex.py"
+    joint_overrides:
+      17: { target_urdf_joint: "l_el_yaw",   init_pulse: 500, urdf_sign: -1 }
+      18: { target_urdf_joint: "r_el_yaw",   init_pulse: 500, urdf_sign: -1 }
+      19: { target_urdf_joint: "l_el_pitch", init_pulse: 500, urdf_sign: 1 }
+      20: { target_urdf_joint: "r_el_pitch", init_pulse: 500, urdf_sign: -1 }
+  hiwonder_urdf_raw:
+    description: "Raw factory mapping from servo_controller.yaml and .d6a SQLite files"
+    joint_overrides:
+      17: { target_urdf_joint: "l_el_pitch", init_pulse: 500, urdf_sign: -1 }
+      18: { target_urdf_joint: "r_el_pitch", init_pulse: 500, urdf_sign: 1 }
+      19: { target_urdf_joint: "l_el_yaw",   init_pulse: 500, urdf_sign: 1 }
+      20: { target_urdf_joint: "r_el_yaw",   init_pulse: 500, urdf_sign: 1 }
+
+servos:
+  1:
+    servo_id: 1
+    urdf_joint: "l_ank_roll"
+    body_part: "left_leg"
+    servo_model: "HX-35H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 1000
+    max_pulse: 0
+    controller_flipped: true
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [200, 800]
+    init_pose_rad: -0.0295
+    init_pose_pulse: 493
+    walk_ready_pulse: 500
+    stand_d6a_pulse: 500
+    nelson_rest_pulse: 500
+
+  2:
+    servo_id: 2
+    urdf_joint: "r_ank_roll"
+    body_part: "right_leg"
+    servo_model: "HX-35H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 1000
+    max_pulse: 0
+    controller_flipped: true
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [200, 800]
+    init_pose_rad: 0.0295
+    init_pose_pulse: 507
+    walk_ready_pulse: 500
+    stand_d6a_pulse: 500
+    nelson_rest_pulse: 500
+
+  3:
+    servo_id: 3
+    urdf_joint: "l_ank_pitch"
+    body_part: "left_leg"
+    servo_model: "HX-35H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 0
+    max_pulse: 1000
+    controller_flipped: false
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [150, 850]
+    init_pose_rad: 0.5625
+    init_pose_pulse: 634
+    walk_ready_pulse: 634
+    stand_d6a_pulse: 500
+    nelson_rest_pulse: 640
+
+  4:
+    servo_id: 4
+    urdf_joint: "r_ank_pitch"
+    body_part: "right_leg"
+    servo_model: "HX-35H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 0
+    max_pulse: 1000
+    controller_flipped: false
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [150, 850]
+    init_pose_rad: -0.5625
+    init_pose_pulse: 366
+    walk_ready_pulse: 366
+    stand_d6a_pulse: 500
+    nelson_rest_pulse: 360
+
+  5:
+    servo_id: 5
+    urdf_joint: "l_knee"
+    body_part: "left_leg"
+    servo_model: "HX-35H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 240
+    min_pulse: 0
+    max_pulse: 1000
+    controller_flipped: false
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-1.0053, 3.1835]
+    safe_pulse_range: [200, 850]
+    init_pose_rad: 1.0937
+    init_pose_pulse: 501
+    walk_ready_pulse: 501
+    stand_d6a_pulse: 240
+    nelson_rest_pulse: 500
+
+  6:
+    servo_id: 6
+    urdf_joint: "r_knee"
+    body_part: "right_leg"
+    servo_model: "HX-35H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 760
+    min_pulse: 0
+    max_pulse: 1000
+    controller_flipped: false
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-3.1835, 1.0053]
+    safe_pulse_range: [150, 800]
+    init_pose_rad: -1.0937
+    init_pose_pulse: 499
+    walk_ready_pulse: 499
+    stand_d6a_pulse: 760
+    nelson_rest_pulse: 500
+
+  7:
+    servo_id: 7
+    urdf_joint: "l_hip_pitch"
+    body_part: "left_leg"
+    servo_model: "HX-35H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 0
+    max_pulse: 1000
+    controller_flipped: false
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [150, 850]
+    init_pose_rad: -0.7055
+    init_pose_pulse: 332
+    walk_ready_pulse: 332
+    stand_d6a_pulse: 500
+    nelson_rest_pulse: 330
+
+  8:
+    servo_id: 8
+    urdf_joint: "r_hip_pitch"
+    body_part: "right_leg"
+    servo_model: "HX-35H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 0
+    max_pulse: 1000
+    controller_flipped: false
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [150, 850]
+    init_pose_rad: 0.7055
+    init_pose_pulse: 668
+    walk_ready_pulse: 668
+    stand_d6a_pulse: 500
+    nelson_rest_pulse: 670
+
+  9:
+    servo_id: 9
+    urdf_joint: "l_hip_roll"
+    body_part: "left_leg"
+    servo_model: "HX-35H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 1000
+    max_pulse: 0
+    controller_flipped: true
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [250, 750]
+    init_pose_rad: -0.0295
+    init_pose_pulse: 493
+    walk_ready_pulse: 500
+    stand_d6a_pulse: 500
+    nelson_rest_pulse: 500
+
+  10:
+    servo_id: 10
+    urdf_joint: "r_hip_roll"
+    body_part: "right_leg"
+    servo_model: "HX-35H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 1000
+    max_pulse: 0
+    controller_flipped: true
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [250, 750]
+    init_pose_rad: 0.0295
+    init_pose_pulse: 507
+    walk_ready_pulse: 500
+    stand_d6a_pulse: 500
+    nelson_rest_pulse: 500
+
+  11:
+    servo_id: 11
+    urdf_joint: "l_hip_yaw"
+    body_part: "left_leg"
+    servo_model: "HX-35HM"
+    model_verification: "confirmed_bom_and_code_range_check (ainex_controller.py L274-300)"
+    init_pulse: 500
+    min_pulse: 1000
+    max_pulse: 0
+    controller_flipped: true
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [385, 570]
+    init_pose_rad: 0.0
+    init_pose_pulse: 500
+    walk_ready_pulse: 500
+    stand_d6a_pulse: 500
+    nelson_rest_pulse: 500
+
+  12:
+    servo_id: 12
+    urdf_joint: "r_hip_yaw"
+    body_part: "right_leg"
+    servo_model: "HX-35HM"
+    model_verification: "confirmed_bom_and_code_range_check (ainex_controller.py L274-300)"
+    init_pulse: 500
+    min_pulse: 1000
+    max_pulse: 0
+    controller_flipped: true
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [430, 615]
+    init_pose_rad: 0.0
+    init_pose_pulse: 500
+    walk_ready_pulse: 500
+    stand_d6a_pulse: 500
+    nelson_rest_pulse: 500
+
+  13:
+    servo_id: 13
+    urdf_joint: "l_sho_pitch"
+    body_part: "left_arm"
+    servo_model: "HX-12H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 875
+    min_pulse: 1000
+    max_pulse: 0
+    controller_flipped: true
+    urdf_sign: -1
+    offset_ticks: 0
+    angular_range_rad: [-0.5236, 3.6652]
+    safe_pulse_range: [100, 950]
+    init_pose_rad: 0.0
+    init_pose_pulse: 875
+    walk_ready_pulse: 875
+    stand_d6a_pulse: 875
+    nelson_rest_pulse: 835
+
+  14:
+    servo_id: 14
+    urdf_joint: "r_sho_pitch"
+    body_part: "right_arm"
+    servo_model: "HX-12H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 125
+    min_pulse: 0
+    max_pulse: 1000
+    controller_flipped: false
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-0.5236, 3.6652]
+    safe_pulse_range: [50, 900]
+    init_pose_rad: 0.0
+    init_pose_pulse: 125
+    walk_ready_pulse: 125
+    stand_d6a_pulse: 125
+    nelson_rest_pulse: 165
+
+  15:
+    servo_id: 15
+    urdf_joint: "l_sho_roll"
+    body_part: "left_arm"
+    servo_model: "HX-12H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 1000
+    max_pulse: 0
+    controller_flipped: true
+    urdf_sign: -1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [100, 950]
+    init_pose_rad: -1.453
+    init_pose_pulse: 847
+    walk_ready_pulse: 847
+    stand_d6a_pulse: 858
+    nelson_rest_pulse: 830
+
+  16:
+    servo_id: 16
+    urdf_joint: "r_sho_roll"
+    body_part: "right_arm"
+    servo_model: "HX-12H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 1000
+    max_pulse: 0
+    controller_flipped: true
+    urdf_sign: -1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [50, 900]
+    init_pose_rad: 1.453
+    init_pose_pulse: 153
+    walk_ready_pulse: 153
+    stand_d6a_pulse: 142
+    nelson_rest_pulse: 170
+
+  17:
+    servo_id: 17
+    urdf_joint: "l_el_pitch"
+    body_part: "left_arm"
+    servo_model: "HX-12H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 1000
+    max_pulse: 0
+    controller_flipped: true
+    urdf_sign: -1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [100, 900]
+    init_pose_rad: -0.157
+    init_pose_pulse: 537
+    walk_ready_pulse: 537
+    stand_d6a_pulse: 501
+    nelson_rest_pulse: 500
+
+  18:
+    servo_id: 18
+    urdf_joint: "r_el_pitch"
+    body_part: "right_arm"
+    servo_model: "HX-12H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 0
+    max_pulse: 1000
+    controller_flipped: false
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [100, 900]
+    init_pose_rad: -0.157
+    init_pose_pulse: 463
+    walk_ready_pulse: 463
+    stand_d6a_pulse: 499
+    nelson_rest_pulse: 500
+
+  19:
+    servo_id: 19
+    urdf_joint: "l_el_yaw"
+    body_part: "left_arm"
+    servo_model: "HX-12H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 0
+    max_pulse: 1000
+    controller_flipped: false
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [30, 950]
+    init_pose_rad: -1.926
+    init_pose_pulse: 40
+    walk_ready_pulse: 40
+    stand_d6a_pulse: 69
+    nelson_rest_pulse: 70
+
+  20:
+    servo_id: 20
+    urdf_joint: "r_el_yaw"
+    body_part: "right_arm"
+    servo_model: "HX-12H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 0
+    max_pulse: 1000
+    controller_flipped: false
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [50, 970]
+    init_pose_rad: 1.926
+    init_pose_pulse: 960
+    walk_ready_pulse: 960
+    stand_d6a_pulse: 931
+    nelson_rest_pulse: 930
+
+  21:
+    servo_id: 21
+    urdf_joint: "l_gripper"
+    body_part: "left_arm"
+    servo_model: "HX-12H"
+    model_verification: "confirmed_bom_and_code (note: missing in connected_ids of servo_controller.yaml due to duplicate 22)"
+    init_pulse: 500
+    min_pulse: 1000
+    max_pulse: 0
+    controller_flipped: true
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [200, 800]
+    init_pose_rad: 0.0
+    init_pose_pulse: 500
+    walk_ready_pulse: 500
+    stand_d6a_pulse: 500
+    nelson_rest_pulse: 500
+
+  22:
+    servo_id: 22
+    urdf_joint: "r_gripper"
+    body_part: "right_arm"
+    servo_model: "HX-12H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 0
+    max_pulse: 1000
+    controller_flipped: false
+    urdf_sign: 1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [200, 800]
+    init_pose_rad: 0.0
+    init_pose_pulse: 500
+    walk_ready_pulse: 500
+    stand_d6a_pulse: 500
+    nelson_rest_pulse: 500
+
+  23:
+    servo_id: 23
+    urdf_joint: "head_pan"
+    body_part: "head"
+    servo_model: "HX-12H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 0
+    max_pulse: 1000
+    controller_flipped: false
+    urdf_sign: -1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [200, 800]
+    init_pose_rad: 0.0
+    init_pose_pulse: 500
+    walk_ready_pulse: 500
+    stand_d6a_pulse: 500
+    nelson_rest_pulse: 500
+
+  24:
+    servo_id: 24
+    urdf_joint: "head_tilt"
+    body_part: "head"
+    servo_model: "HX-12H"
+    model_verification: "confirmed_bom_and_code (pending_physical_casing_inspection)"
+    init_pulse: 500
+    min_pulse: 0
+    max_pulse: 1000
+    controller_flipped: false
+    urdf_sign: -1
+    offset_ticks: 0
+    angular_range_rad: [-2.0944, 2.0944]
+    safe_pulse_range: [250, 750]
+    init_pose_rad: 0.0
+    init_pose_pulse: 500
+    walk_ready_pulse: 500
+    stand_d6a_pulse: 500
+    nelson_rest_pulse: 500

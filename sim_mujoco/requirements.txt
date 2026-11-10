@@ -1,0 +1,8 @@
+# Dependencias aisladas para Fase 1 y Fase 2 (Gemelo Digital MuJoCo + Reproducción de Movimientos)
+# Entorno probado: Python 3.13.14 (Windows x86_64) en sim_mujoco/.venv
+# Nota: No incluye frameworks de entrenamiento RL (gymnasium, stable-baselines3, torch, onnx) por restricción de alcance de Fases 1-2.
+mujoco==4.0.0
+numpy==2.5.4
+PyYAML==6.0.3
+pytest==9.2.0
+pillow==13.0.0

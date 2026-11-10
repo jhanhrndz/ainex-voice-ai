@@ -1,0 +1,109 @@
+# ==============================================================================
+# AiNex 24-DOF Digital Twin - Configurable Actuator Dynamic Parameters
+# ==============================================================================
+# Strictly separated into:
+#   1. documented_manufacturer_specs: Official Hiwonder datasheet values & URDF limits
+#   2. derived_analytical_params: Exact mathematical conversions from documented specs
+#   3. estimated_simulation_params: Initial hypotheses for MuJoCo PD/armature/friction
+#      requiring future experimental identification (SysID) before Sim-to-Real RL.
+# ==============================================================================
+
+simulation_timing:
+  physics_timestep_s: 0.002          # 500 Hz physics integration step
+  walking_control_cycle_s: 0.020     # 50 Hz (from WalkingParam.servo_control_cycle = 0.02s)
+  ik_trajectory_substep_s: 0.008     # 125 Hz (from ainex_controller.py time_ := 0.008s)
+  imu_publish_rate_hz: 100           # 100 Hz (from ros_robot_controller_node.launch freq=100)
+  legacy_yaml_update_rate_hz: 40     # 40 Hz (from servo_controller.yaml serial_ports block)
+
+uart_communication_model:
+  documented:
+    usb_serial_baudrate_bps: 1000000 # /dev/rrc RPi4 <-> STM32 (ros_robot_controller_sdk.py L142)
+    servo_bus_baudrate_bps: 115200   # Half-duplex TTL UART STM32 <-> Serial Bus Servos
+    sdk_read_timeout_s: 0.100        # Blocking timeout in get_bus_servo_state() (L261)
+    sdk_read_max_retries: 10         # Retry loop in bus_servo_read_and_unpack() (L427)
+  derived:
+    bits_per_byte: 10                # 8N1 framing (1 start + 8 data + 1 stop)
+    bytes_per_24_servo_write: 79     # 5 header + 24*3 payload + 2 checksum
+    tx_wire_time_24_servos_s: 0.00686 # 790 bits / 115200 bps = 6.86 ms
+  estimated:
+    mean_command_latency_s: 0.008    # ~8 ms total pipeline delay (4 physics steps @ 2 ms)
+    latency_jitter_s: 0.002          # +/- 2 ms (1 physics step)
+    enable_latency_buffer: true
+    enable_pulse_quantization: true  # Quantize commands to integer ticks (1 tick = 0.24 deg)
+    enable_slew_rate_limit: true     # Enforce unloaded maximum angular velocity
+
+servo_families:
+  HX-35H:
+    assigned_servo_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    description: "High-torque serial bus servo with potentiometer feedback (legs: ankle & knee & hip pitch/roll)"
+    documented_manufacturer_specs:
+      operating_voltage_v: 11.1
+      stall_torque_kgcm_at_11_1v: 35.0
+      no_load_speed_sec_per_60deg_at_11_1v: 0.18
+      controllable_angle_range_deg: 240.0
+      pulse_ticks_range: [0, 1000]
+      feedback_sensor_type: "potentiometer"
+      urdf_effort_limit_nm: 6.0
+      urdf_velocity_limit_rads: 100.0
+    derived_analytical_params:
+      stall_torque_nm: 3.4323        # 35.0 * 9.80665 * 0.01 N*m
+      max_no_load_velocity_rads: 5.8178 # (pi / 3) / 0.18 rad/s (333.3 deg/s)
+      angular_resolution_rad: 0.0041888 # 0.24 deg in rad
+    estimated_simulation_params:
+      calibration_status: "initial_hypothesis_pending_sysid"
+      kp_nm_per_rad: 32.0
+      kd_nms_per_rad: 1.1
+      armature_kgm2: 0.0045
+      frictionloss_nm: 0.04
+      joint_damping_nms_per_rad: 0.35
+      continuous_torque_limit_nm: 3.43
+
+  HX-35HM:
+    assigned_servo_ids: [11, 12]
+    description: "High-torque serial bus servo with 12-bit magnetic encoder (hip yaw rotation)"
+    documented_manufacturer_specs:
+      operating_voltage_v: 11.1
+      stall_torque_kgcm_at_11_1v: 35.0
+      no_load_speed_sec_per_60deg_at_11_1v: 0.18
+      controllable_angle_range_deg: 240.0
+      pulse_ticks_range: [0, 1000]
+      feedback_sensor_type: "magnetic_encoder_12bit"
+      urdf_effort_limit_nm: 6.0
+      urdf_velocity_limit_rads: 100.0
+    derived_analytical_params:
+      stall_torque_nm: 3.4323        # 35.0 * 9.80665 * 0.01 N*m
+      max_no_load_velocity_rads: 5.8178 # (pi / 3) / 0.18 rad/s
+      angular_resolution_rad: 0.0041888 # Commanded via 0..1000 protocol in AiNex firmware
+    estimated_simulation_params:
+      calibration_status: "initial_hypothesis_pending_sysid"
+      kp_nm_per_rad: 35.0
+      kd_nms_per_rad: 1.2
+      armature_kgm2: 0.0045
+      frictionloss_nm: 0.03
+      joint_damping_nms_per_rad: 0.35
+      continuous_torque_limit_nm: 3.43
+
+  HX-12H:
+    assigned_servo_ids: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+    description: "Compact double-shaft serial bus servo for upper body (shoulders, elbows, grippers, head)"
+    documented_manufacturer_specs:
+      operating_voltage_v: 11.1
+      stall_torque_kgcm_at_11_1v: 12.0
+      no_load_speed_sec_per_60deg_at_11_1v: 0.20
+      controllable_angle_range_deg: 240.0
+      pulse_ticks_range: [0, 1000]
+      feedback_sensor_type: "potentiometer"
+      urdf_effort_limit_nm: 6.0
+      urdf_velocity_limit_rads: 100.0
+    derived_analytical_params:
+      stall_torque_nm: 1.1768        # 12.0 * 9.80665 * 0.01 N*m
+      max_no_load_velocity_rads: 5.2360 # (pi / 3) / 0.20 rad/s (300.0 deg/s)
+      angular_resolution_rad: 0.0041888 # 0.24 deg in rad
+    estimated_simulation_params:
+      calibration_status: "initial_hypothesis_pending_sysid"
+      kp_nm_per_rad: 12.0
+      kd_nms_per_rad: 0.45
+      armature_kgm2: 0.0015
+      frictionloss_nm: 0.02
+      joint_damping_nms_per_rad: 0.15
+      continuous_torque_limit_nm: 1.18
