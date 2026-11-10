@@ -1,10 +1,28 @@
 import socket
 import threading
 import time
-from config.settings import DIR_IP, ROBOT_PORT
+
+try:
+    from config import settings
+    from config.settings import DIR_IP, ROBOT_PORT, ROBOT_BACKEND
+except ImportError:
+    from pc_client.config import settings
+    from pc_client.config.settings import DIR_IP, ROBOT_PORT, ROBOT_BACKEND
 
 class RobotClient:
-    def __init__(self):
+    def __init__(self, ip=None, port=None):
+        effective_backend = getattr(settings, "ROBOT_BACKEND", ROBOT_BACKEND)
+        if globals().get("ROBOT_BACKEND") == "simulation":
+            effective_backend = "simulation"
+
+        effective_ip = ip if ip is not None else globals().get("DIR_IP", getattr(settings, "DIR_IP", DIR_IP))
+        self.ip = effective_ip
+        self.port = port if port is not None else globals().get("ROBOT_PORT", getattr(settings, "ROBOT_PORT", ROBOT_PORT))
+
+        if effective_backend == "simulation":
+            if self.ip not in ("127.0.0.1", "localhost") or globals().get("DIR_IP") not in ("127.0.0.1", "localhost"):
+                raise RuntimeError("SAFETY ERROR: In simulation mode, DIR_IP must be 127.0.0.1")
+
         print('[INFO] Iniciando controlador de dirección con autoreconexión...')
         self.lock = threading.Lock()
         self.sock = None
@@ -29,13 +47,13 @@ class RobotClient:
             if hasattr(socket, 'SIO_KEEPALIVE_VALS'):
                 nuevo_sock.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 5000, 2000))
 
-            nuevo_sock.connect((DIR_IP, ROBOT_PORT))
+            nuevo_sock.connect((self.ip, self.port))
             nuevo_sock.settimeout(None)  # Quitar timeout para operaciones normales
             self.sock = nuevo_sock
             print('[INFO] 🔗 Conexión por socket establecida correctamente con el robot.')
             return True
         except Exception as e:
-            print(f'[ERROR] No se pudo conectar al robot en {DIR_IP}:{ROBOT_PORT}: {e}')
+            print(f'[ERROR] No se pudo conectar al robot en {self.ip}:{self.port}: {e}')
             self.sock = None
             return False
 

@@ -1,3 +1,5 @@
+import os
+
 # =========================================================
 # CONFIGURACIÓN PRINCIPAL
 # =========================================================
@@ -31,9 +33,15 @@ INITIAL_PROMPT = (
 OLLAMA_URL = "http://localhost:11434/api/generate"
 MODEL_NAME = "qwen2.5vl:3b"
 
-# Detección automática de IP con fallback a 192.168.149.1 (estilo ORION)
-DIR_IP = '192.168.149.1'
-ROBOT_PORT = 9000
+# Selección de backend: 'physical' (por defecto) o 'simulation'
+ROBOT_BACKEND = os.environ.get("ROBOT_BACKEND", "physical").lower()
+
+if ROBOT_BACKEND == "simulation":
+    DIR_IP = "127.0.0.1"
+    ROBOT_PORT = int(os.environ.get("ROBOT_PORT", "9000"))
+else:
+    DIR_IP = os.environ.get("ROBOT_IP", "192.168.149.1")
+    ROBOT_PORT = int(os.environ.get("ROBOT_PORT", "9000"))
 
 # Control de inactividad para vigilancia facial
 TIEMPO_INACTIVIDAD_MAX = 45 #Segundos
