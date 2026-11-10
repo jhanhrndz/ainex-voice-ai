@@ -1,0 +1,29 @@
+# ==============================================================================
+# Simulation Backend Configuration (AiNex Nelson Digital Twin)
+# ==============================================================================
+# This file specifies the default networking and physics parameters for the
+# MuJoCo digital twin simulation backend. When ROBOT_BACKEND="simulation",
+# pc_client connects to these loopback endpoints instead of the physical robot.
+# ==============================================================================
+
+# Operating mode: "simulation" (forces loopback, blocks physical IPs)
+mode: simulation
+
+# MuJoCo Interactive Voice/TCP Server
+tcp_host: 127.0.0.1
+tcp_port: 9000
+
+# Synthetic MJPEG/Snapshot Camera HTTP Server (RobotVision compatibility)
+camera_host: 127.0.0.1
+camera_port: 8080
+
+# Visual passive 3D viewer (mujoco.viewer)
+visual_viewer: true
+
+# Physics simulation frequency (dt = 0.002s => 500 Hz)
+physics_hz: 500
+
+# Safety Guard: strictly allow loopback endpoints only
+allowed_hosts:
+  - 127.0.0.1
+  - localhost
