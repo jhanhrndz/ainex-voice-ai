@@ -596,7 +596,10 @@ class InteractiveVoiceSimulationServer:
             client_thread.start()
 
     def _handle_client(self, conn: socket.socket, addr: Tuple[str, int]) -> None:
-        conn.settimeout(0.5)
+        try:
+            conn.settimeout(0.5)
+        except OSError:
+            return
         buffer = ""
         with conn:
             while self._running:

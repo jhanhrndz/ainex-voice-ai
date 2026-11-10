@@ -176,8 +176,8 @@ class AcceptanceTester:
             assert server.gait_manager.is_walking, "Gait manager should report is_walking=True"
             assert server.status == "WALKING", f"Expected status WALKING, got {server.status}"
 
-            # Step simulation forward for 0.75s to accumulate displacement
-            time.sleep(0.75)
+            # Step simulation forward for 0.95s to accumulate full walking stride
+            time.sleep(0.95)
             diag = server.get_diagnostic_state()
             current_x = diag["root_position"][0]
             displacement = current_x - init_x

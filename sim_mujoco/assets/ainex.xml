@@ -21,7 +21,7 @@
 
   <visual>
     <global offwidth="1280" offheight="720"/>
-    <headlight ambient="0.45 0.45 0.48" diffuse="0.75 0.75 0.78" specular="0.2 0.2 0.2"/>
+    <headlight ambient="0.48 0.48 0.50" diffuse="0.80 0.80 0.82" specular="0.45 0.45 0.45"/>
     <rgba haze="0.15 0.18 0.22 1"/>
   </visual>
 
@@ -29,11 +29,14 @@
     <joint limited="true" range="-2.0944 2.0944"/>
     <geom condim="3" friction="0.9 0.02 0.001" solref="0.004 1.0" solimp="0.95 0.99 0.001"/>
 
+    <!-- AudacIA Black Edition Styling -->
     <default class="visual">
-      <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" material="chassis_dark"/>
+      <!-- Dark metallic carbon / gunmetal chassis brackets -->
+      <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.18 0.20 0.24 1"/>
     </default>
     <default class="visual_accent">
-      <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" material="electric_blue"/>
+      <!-- Deep matte obsidian black body armor & covers -->
+      <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.06 0.06 0.07 1"/>
     </default>
     <default class="collision">
       <geom contype="1" conaffinity="1" group="3" rgba="0.9 0.4 0.1 0.35"/>
@@ -58,10 +61,6 @@
   </default>
 
   <asset>
-    <!-- Visual materials: Electric Blue styling -->
-    <material name="electric_blue" rgba="0.08 0.48 0.95 1" specular="0.65" shininess="0.7" reflectance="0.18"/>
-    <material name="chassis_dark" rgba="0.16 0.18 0.22 1" specular="0.35" shininess="0.4" reflectance="0.08"/>
-
     <mesh name="body_link" file="meshes/body_link.STL"/>
     <mesh name="r_hip_yaw_link" file="meshes/r_hip_yaw_link.STL"/>
     <mesh name="r_hip_roll_link" file="meshes/r_hip_roll_link.STL"/>
