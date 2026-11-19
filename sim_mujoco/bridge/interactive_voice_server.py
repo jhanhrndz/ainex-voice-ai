@@ -104,7 +104,7 @@ class InteractiveVoiceSimulationServer:
         port: int = 9000,
         visual: bool = False,
         scene_xml_path: Optional[Union[str, Path]] = None,
-        base_pose: str = "nelson_rest",
+        base_pose: str = "walk_ready",
         with_camera: bool = False,
         camera_port: int = 8080,
     ) -> None:
