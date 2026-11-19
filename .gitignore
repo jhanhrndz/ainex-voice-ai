@@ -30,6 +30,7 @@ capturas/
 *~
 *.log
 *.tmp
+MUJOCO_LOG.TXT
 *.iso
 *.tar
 *.zip

@@ -1,8 +1,27 @@
 import concurrent.futures
+import os
+import sys
 import time
 import numpy as np
 import speech_recognition as sr
 from config.settings import MODEL_SIZE, DEVICE_WHISPER, COMPUTE_TYPE, SAMPLE_RATE, NO_SPEECH_PROB_MAX, AVG_LOGPROB_MIN, INITIAL_PROMPT, GOOGLE_TIMEOUT_SEG
+
+# Configure NVIDIA CUDA / cuBLAS / cuDNN DLL search paths on Windows
+_candidate_bases = [
+    sys.prefix,
+    os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'venv')),
+    os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'sim_mujoco', '.venv')),
+]
+for _base in _candidate_bases:
+    for _pkg in ('cublas', 'cudnn', 'cuda_nvrtc', 'cuda_runtime'):
+        _bin_dir = os.path.join(_base, 'Lib', 'site-packages', 'nvidia', _pkg, 'bin')
+        if os.path.isdir(_bin_dir):
+            try:
+                os.add_dll_directory(_bin_dir)
+            except (AttributeError, OSError):
+                pass
+            if _bin_dir not in os.environ.get('PATH', ''):
+                os.environ['PATH'] = _bin_dir + ';' + os.environ.get('PATH', '')
 
 class STTEngine:
     def __init__(self):
@@ -31,14 +50,19 @@ class STTEngine:
         try:
             audio_data = sr.AudioData(audio_bytes, SAMPLE_RATE, 2)
             return self._recognizer_google.recognize_google(audio_data, language='es-ES').lower().strip()
+        except sr.UnknownValueError:
+            return ""
+        except sr.RequestError as e_req:
+            print(f"[ADVERTENCIA] ⚠️ Google Speech API no disponible: {e_req}")
+            return ""
         except Exception:
             return ""
 
     def _intentar_whisper(self, audio_bytes):
         if not (self.usar_whisper and self.modelo_whisper):
             return ""
+        audio_np = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
         try:
-            audio_np = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
             segmentos_gen, _info = self.modelo_whisper.transcribe(
                 audio_np,
                 language="es",
@@ -56,7 +80,31 @@ class STTEngine:
                 partes_validas.append(seg.text)
             return " ".join(partes_validas).lower().strip()
         except Exception as e_whisper:
-            print(f"[WHISPER ERROR]: {e_whisper}")
+            err_msg = str(e_whisper)
+            print(f"[WHISPER ERROR]: {err_msg}")
+            if any(k in err_msg.lower() for k in ("cublas", "cuda", "cudnn", "driver")):
+                print("[ADVERTENCIA] ⚠️ Fallo en GPU CUDA. Conmutando Faster-Whisper inmediatamente a CPU (int8)...")
+                try:
+                    from faster_whisper import WhisperModel
+                    self.modelo_whisper = WhisperModel(MODEL_SIZE, device="cpu", compute_type="int8")
+                    segmentos_gen, _info = self.modelo_whisper.transcribe(
+                        audio_np,
+                        language="es",
+                        beam_size=1,
+                        vad_filter=False,
+                        condition_on_previous_text=False,
+                        initial_prompt=INITIAL_PROMPT,
+                    )
+                    partes_validas = []
+                    for seg in segmentos_gen:
+                        if seg.no_speech_prob > NO_SPEECH_PROB_MAX:
+                            continue
+                        if seg.avg_logprob < AVG_LOGPROB_MIN:
+                            continue
+                        partes_validas.append(seg.text)
+                    return " ".join(partes_validas).lower().strip()
+                except Exception as e_cpu:
+                    print(f"[ERROR] Reintento de Whisper en CPU falló: {e_cpu}")
             return ""
 
     def transcribir_audio(self, audio_bytes):
@@ -79,12 +127,12 @@ class STTEngine:
 
         if not texto:
             try:
-                texto_whisper = future_whisper.result(timeout=20)
+                texto_whisper = future_whisper.result(timeout=5.0)
                 if texto_whisper:
                     texto = texto_whisper
                     motor_usado = f"whisper[{MODEL_SIZE}]"
             except concurrent.futures.TimeoutError:
-                print("[WHISPER TIMEOUT]: no respondió en 20s.")
+                print("[WHISPER TIMEOUT]: no respondió en 5s.")
 
         latencia_total = time.time() - t0
         if motor_usado:

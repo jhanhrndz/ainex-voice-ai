@@ -121,16 +121,17 @@ def test_asymmetric_shoulders_id13_id14(adapter_nelson: PulseAdapter):
 
 def test_head_tilt_and_pan_polarity_id23_id24(adapter_nelson: PulseAdapter):
     """
-    Verify head_tilt (ID 24):
+    Verify head_tilt (ID 24) physical parity:
     - In reverencia.py, pulse = 300 (< 500) bows head DOWN.
-    - In victoria.py, pulse = 630 (> 500) tilts head UP.
-    Since URDF head_tilt axis is (0, -1, 0), positive q_rad pitches head DOWN (-X,+Z -> +X,-Z).
-    Thus pulse 300 must produce q_rad > 0 and pulse 630 must produce q_rad < 0.
+    - In victoria.py / servo_arriba, pulse = 630 (> 500) tilts head UP.
+    With URDF head_tilt axis (0, -1, 0), positive q_rad rotates front (+X) towards zenith (+Z) (UP),
+    while negative q_rad rotates towards ground (-Z) (DOWN).
+    Thus pulse 630 must produce q_rad > 0 and pulse 300 must produce q_rad < 0.
     """
     q_bow = adapter_nelson.pulse_to_rad(24, 300)
     q_look_up = adapter_nelson.pulse_to_rad(24, 630)
-    assert q_bow > 0.80
-    assert q_look_up < -0.50
+    assert q_bow < -0.80
+    assert q_look_up > 0.50
 
 
 def test_hip_yaw_safe_limits_id11_id12(adapter_nelson: PulseAdapter):
@@ -232,8 +233,8 @@ def test_servo_actuator_model_dynamics_and_fake_read(
 
     fake_pos, fake_dt = bus_fake.read_positions([14])
     real_pos, real_dt = bus_real.read_positions([14])
-    # fake_read immediately reports the goal (500) with 0s bus delay, even though the physical joint is still at 165!
+    # fake_read immediately reports the goal (500) with 0s bus delay, even though the physical joint is still at rest_pulses[14]!
     assert fake_pos[14] == 500
     assert fake_dt == 0.0
-    assert real_pos[14] == 165
+    assert real_pos[14] == rest_pulses[14]
     assert real_dt > 0.0015

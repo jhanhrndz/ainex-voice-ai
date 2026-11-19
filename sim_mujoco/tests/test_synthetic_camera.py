@@ -211,12 +211,16 @@ def test_camera_reflects_head_joint_movement():
             d.qpos[qpos_adr] = 0.5
             mujoco.mj_forward(m, d)
 
-        # Wait for next render cycle
-        time.sleep(0.15)
-        img2 = server.get_latest_frame_bgr()
-        assert img2 is not None
-
-        diff = np.abs(img1.astype(float) - img2.astype(float)).sum()
+        # Wait for next render cycle with timeout
+        t0 = time.time()
+        diff = 0.0
+        while time.time() - t0 < 1.0:
+            time.sleep(0.05)
+            img2 = server.get_latest_frame_bgr()
+            if img2 is not None:
+                diff = np.abs(img1.astype(float) - img2.astype(float)).sum()
+                if diff > 1000.0:
+                    break
         assert diff > 1000.0, "Expected image to change after head pan rotation"
 
 

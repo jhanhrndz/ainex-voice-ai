@@ -70,32 +70,51 @@ def detectar_rostro_en_imagen(ruta_imagen):
     return False, 0, t_ms
 
 
-def ejecutar_ronda_vigilancia_yunet(controlador, funcion_tomar_foto, funcion_saludar):
+def ejecutar_ronda_vigilancia_yunet(controlador, funcion_tomar_foto, funcion_saludar, cancelar_evento=None):
     """
-    Escaneo frame a frame ultrarrapido con OpenCV YuNet (<15 ms de inferencia).
-    Evalua las 3 posiciones (izquierda, centro, derecha).
-    Si detecta un rostro en alguna, acciona el saludo.
+    Escaneo frame a frame ultrarrápido con OpenCV YuNet (<15 ms de inferencia).
+    Evalúa las 3 posiciones (izquierda, centro, derecha) de forma cooperativa y cancelable.
+    Si detecta un rostro en alguna, centra la cabeza, acciona el saludo y concluye la ronda.
+    Garantiza que la cabeza siempre retorne a su posición frontal neutra.
     """
     posiciones = ['izquierda', 'centro', 'derecha']
     print('\n[REPOSO] Iniciando patrullaje facial con OpenCV YuNet...')
 
     try:
+        if cancelar_evento and cancelar_evento.is_set():
+            return None
+
         # Levantar la cabeza para buscar rostros
         controlador.inclinar_camara('arriba')
 
         for pos in posiciones:
+            if cancelar_evento and cancelar_evento.is_set():
+                print(f"[REPOSO] Patrullaje facial cancelado por actividad de voz.")
+                break
+
             print(f'Mirando a la {pos}...')
             controlador.mover_camara(pos)
+
+            if cancelar_evento and cancelar_evento.is_set():
+                break
+
             nombre_temp = os.path.join(CARPETA_VIGILANCIA, f'vigilancia_{pos}.jpg')
             ruta = funcion_tomar_foto(nombre_temp)
+
+            if cancelar_evento and cancelar_evento.is_set():
+                break
 
             if ruta:
                 hay_rostro, num_caras, ms = detectar_rostro_en_imagen(ruta)
                 print(f"[YUNET]: {ms:.2f} ms | Rostros detectados: {num_caras}")
 
                 if hay_rostro:
-                    print(f'Rostro detectado por YuNet en la posicion: {pos}! Saludando...')
+                    print(f'Rostro detectado por YuNet en la posición: {pos}! Saludando...')
+                    # Recentrar la cabeza antes de saludar para postura natural de frente
+                    controlador.centrar_cabeza()
                     funcion_saludar()
+                    # Salir de la ronda: ya interactuó con la persona detectada
+                    break
                 else:
                     print(f'    (Sin rostros en la {pos})')
 
@@ -103,8 +122,10 @@ def ejecutar_ronda_vigilancia_yunet(controlador, funcion_tomar_foto, funcion_sal
         print(f'[ERROR] Fallo en la ronda de vigilancia YuNet: {e}')
 
     finally:
-        # Bajar la cabeza a la posicion neutra y centrar
-        controlador.inclinar_camara('frente')
-        controlador.mover_camara('centro')
+        # Garantía absoluta de recentrado: la cabeza NUNCA queda volteada ni elevada
+        try:
+            controlador.centrar_cabeza(forzar=True)
+        except Exception as e_centrar:
+            print(f'[ADVERTENCIA] No se pudo recentrar cabeza en salida: {e_centrar}')
 
     return None

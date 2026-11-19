@@ -15,6 +15,7 @@ class RobotClient:
         if globals().get("ROBOT_BACKEND") == "simulation":
             effective_backend = "simulation"
 
+        self.backend = effective_backend
         effective_ip = ip if ip is not None else globals().get("DIR_IP", getattr(settings, "DIR_IP", DIR_IP))
         self.ip = effective_ip
         self.port = port if port is not None else globals().get("ROBOT_PORT", getattr(settings, "ROBOT_PORT", ROBOT_PORT))
@@ -26,6 +27,8 @@ class RobotClient:
         print('[INFO] Iniciando controlador de dirección con autoreconexión...')
         self.lock = threading.Lock()
         self.sock = None
+        self.cabeza_pan = "centro"
+        self.cabeza_tilt = "frente"
         self._conectar_socket()
 
     def _conectar_socket(self):
@@ -39,7 +42,7 @@ class RobotClient:
 
         try:
             nuevo_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            nuevo_sock.settimeout(5.0)
+            nuevo_sock.settimeout(4.0)
             
             # Habilitar TCP Keep-Alive
             nuevo_sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
@@ -48,7 +51,8 @@ class RobotClient:
                 nuevo_sock.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 5000, 2000))
 
             nuevo_sock.connect((self.ip, self.port))
-            nuevo_sock.settimeout(None)  # Quitar timeout para operaciones normales
+            # Timeout prudente de 4.0s para evitar bloqueos indefinidos en envío/recepción
+            nuevo_sock.settimeout(4.0)
             self.sock = nuevo_sock
             print('[INFO] 🔗 Conexión por socket establecida correctamente con el robot.')
             return True
@@ -64,7 +68,7 @@ class RobotClient:
                 if self.sock is None:
                     print('[INFO] 🔄 Reabriendo conexión con el robot...')
                     if not self._conectar_socket():
-                        time.sleep(0.5)
+                        time.sleep(0.3)
                         continue
 
                 try:
@@ -73,12 +77,24 @@ class RobotClient:
                 except (socket.error, BrokenPipeError, ConnectionResetError, OSError) as e:
                     print(f'[ADVERTENCIA] ⚠️ Enlace TCP interrumpido ({e}). Reconectando (intento {intento + 1}/{reintentos})...')
                     self._conectar_socket()
-                    time.sleep(0.3)
+                    time.sleep(0.2)
 
             print(f'[ERROR] ❌ No se pudo enviar el comando tras {reintentos} intentos.')
             return False
 
+    def centrar_cabeza(self, forzar=False):
+        """Centra la cabeza a posición frontal y horizontal si no está centrada."""
+        if forzar or self.cabeza_tilt != 'frente':
+            self.inclinar_camara('frente')
+        if forzar or self.cabeza_pan != 'centro':
+            self.mover_camara('centro')
+
     def enviar_comando(self, direccion):
+        # Si se envía una acción motriz y la cabeza está volteada, recentrarla primero
+        if not direccion.startswith("servo_") and direccion != "parar":
+            if self.cabeza_pan != "centro" or self.cabeza_tilt != "frente":
+                self.centrar_cabeza()
+
         comando = f"{direccion}\n"
         if self._enviar_con_reintento(comando):
             print(f'[INFO] ➡️ Comando enviado al robot: {direccion}')
@@ -86,14 +102,17 @@ class RobotClient:
     def mover_camara(self, posicion):
         comando = f"servo_{posicion}\n"
         if self._enviar_con_reintento(comando):
-            # Pausa para que el robot se estabilice físicamente tras el giro
-            time.sleep(1.2)
+            self.cabeza_pan = posicion.lower()
+            # Pausa natural para completar el giro suave de paneo y estabilizar la visión (0.70s)
+            time.sleep(0.70)
 
     def inclinar_camara(self, inclinacion):
         """Envía servo_arriba o servo_frente al robot."""
         comando = f"servo_{inclinacion}\n"
         if self._enviar_con_reintento(comando):
-            time.sleep(0.8)
+            self.cabeza_tilt = inclinacion.lower()
+            # Pausa natural para inclinación vertical suave (0.45s)
+            time.sleep(0.45)
 
     def cerrar(self):
         with self.lock:

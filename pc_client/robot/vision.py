@@ -2,27 +2,78 @@ import cv2
 import os
 import time
 import base64
+import urllib.request
+import numpy as np
 from config.settings import DIR_IP
 
 class RobotVision:
     def __init__(self, controlador):
         self.controlador = controlador
 
-    def tomar_foto(self, nombre_archivo):
-        url = f"http://{DIR_IP}:8080/stream?topic=/camera/image_raw"
+    def tomar_foto(self, nombre_archivo, timeout_s=1.2):
+        """
+        Captura un fotograma rápido y seguro de la cámara del robot sin bloqueos de FFmpeg.
+        Intenta endpoints directos de snapshot y si no, extrae un frame JPEG del stream MJPEG.
+        """
+        # 1. Endpoints directos de snapshot (ultrarrápidos, 10-30 ms, compatibles con simulación y ROS)
+        candidate_urls = [
+            f"http://{DIR_IP}:8080/snapshot?topic=/camera/image_raw",
+            f"http://{DIR_IP}:8080/snapshot",
+            f"http://{DIR_IP}:8080/snapshot.jpg",
+        ]
+        for url in candidate_urls:
+            try:
+                req = urllib.request.Request(url, headers={'User-Agent': 'AiNexVision/2.0'})
+                with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                    if resp.status == 200:
+                        jpeg_bytes = resp.read()
+                        if jpeg_bytes and len(jpeg_bytes) > 200:
+                            nparr = np.frombuffer(jpeg_bytes, np.uint8)
+                            img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+                            if img is not None and img.size > 0:
+                                cv2.imwrite(nombre_archivo, img)
+                                return nombre_archivo
+            except Exception:
+                continue
+
+        # 2. Extracción directa del primer frame de un stream MJPEG por delimitadores JPEG
+        stream_url = f"http://{DIR_IP}:8080/stream?topic=/camera/image_raw"
         try:
-            cap = cv2.VideoCapture(url)
-            if not cap.isOpened():
-                return None
-            time.sleep(0.8)
-            ret, frame = cap.read()
-            cap.release()
-            if ret and frame is not None:
-                cv2.imwrite(nombre_archivo, frame)
-                return nombre_archivo
-            return None
+            req = urllib.request.Request(stream_url, headers={'User-Agent': 'AiNexVision/2.0', 'Accept': 'image/jpeg'})
+            with urllib.request.urlopen(req, timeout=timeout_s) as stream:
+                buffer = b""
+                t_inicio = time.time()
+                while time.time() - t_inicio < timeout_s:
+                    chunk = stream.read(4096)
+                    if not chunk:
+                        break
+                    buffer += chunk
+                    a = buffer.find(b'\xff\xd8')
+                    b = buffer.find(b'\xff\xd9')
+                    if a != -1 and b != -1 and b > a:
+                        jpg = buffer[a:b+2]
+                        nparr = np.frombuffer(jpg, np.uint8)
+                        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+                        if img is not None and img.size > 0:
+                            cv2.imwrite(nombre_archivo, img)
+                            return nombre_archivo
+                        buffer = buffer[b+2:]
         except Exception:
-            return None
+            pass
+
+        # 3. Fallback controlado con OpenCV VideoCapture si los métodos HTTP directos no respondieron
+        try:
+            cap = cv2.VideoCapture(stream_url)
+            if cap.isOpened():
+                ret, frame = cap.read()
+                cap.release()
+                if ret and frame is not None and frame.size > 0:
+                    cv2.imwrite(nombre_archivo, frame)
+                    return nombre_archivo
+        except Exception:
+            pass
+
+        return None
 
     def capturar_tres_fotos(self, detener_evento):
         frames = []

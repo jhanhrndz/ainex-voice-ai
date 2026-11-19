@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import queue
 import socket
 import sys
@@ -103,7 +104,7 @@ class InteractiveVoiceSimulationServer:
         port: int = 9000,
         visual: bool = False,
         scene_xml_path: Optional[Union[str, Path]] = None,
-        base_pose: str = "walk_ready",
+        base_pose: str = "nelson_rest",
         with_camera: bool = False,
         camera_port: int = 8080,
     ) -> None:
@@ -132,14 +133,19 @@ class InteractiveVoiceSimulationServer:
 
         self._adapter_nelson = PulseAdapter(profile="nelson_empirical")
         self._adapter_raw = PulseAdapter(profile="hiwonder_urdf_raw")
-        self._active_profile = "nelson_empirical"
+        base_adap = (
+            self._adapter_nelson
+            if self.base_pose_name == "nelson_rest"
+            else self._adapter_raw
+        )
+        self._active_profile = base_adap.profile_name
 
         # Actuator Dynamics Model
-        self._servo_model = ServoActuatorModel(self._model, adapter=self._adapter_nelson)
+        self._servo_model = ServoActuatorModel(self._model, adapter=base_adap)
 
         # Gait Engine
         self._gait_manager = SimulatedGaitManager(
-            adapter=self._adapter_nelson, base_pose=self.base_pose_name
+            adapter=base_adap, base_pose=self.base_pose_name
         )
 
         # State Variables
@@ -160,6 +166,9 @@ class InteractiveVoiceSimulationServer:
                 lock=self._lock,
             )
         self._head_pulses: Dict[int, int] = {23: 500, 24: 500}
+        self._target_head_pulses: Dict[int, float] = {23: 500.0, 24: 500.0}
+        self._current_head_pulses: Dict[int, float] = {23: 500.0, 24: 500.0}
+        self._head_slew_rate: float = 500.0  # pulses/sec (0.50s for 45 deg, 1.0s for 90 deg)
         self._current_target_pulses: Dict[int, float] = {}
 
         # Trajectory execution tracking
@@ -235,6 +244,13 @@ class InteractiveVoiceSimulationServer:
             )
 
     @property
+    def base_adapter(self) -> PulseAdapter:
+        with self._lock:
+            if self.base_pose_name == "nelson_rest":
+                return self._adapter_nelson
+            return self._adapter_raw
+
+    @property
     def servo_model(self) -> ServoActuatorModel:
         return self._servo_model
 
@@ -252,21 +268,24 @@ class InteractiveVoiceSimulationServer:
     def _reset_to_base_posture(self) -> None:
         with self._lock:
             mujoco.mj_resetData(self._model, self._data)
-            base_pulses = self._adapter_nelson.get_pose_pulses(self.base_pose_name)
+            base_adap = self.base_adapter
+            base_pulses = base_adap.get_pose_pulses(self.base_pose_name)
             self._head_pulses = {23: 500, 24: 500}
+            self._target_head_pulses = {23: 500.0, 24: 500.0}
+            self._current_head_pulses = {23: 500.0, 24: 500.0}
             base_pulses[23] = 500
             base_pulses[24] = 500
 
-            self._adapter_nelson.apply_pulses_to_mujoco(
+            base_adap.apply_pulses_to_mujoco(
                 self._model, self._data, base_pulses, set_qpos=True, set_ctrl=True
             )
             align_feet_to_floor(self._model, self._data)
-            self._servo_model.adapter = self._adapter_nelson
+            self._servo_model.adapter = base_adap
             self._servo_model.reset_from_data(self._data)
             self._current_target_pulses = {
                 sid: float(p) for sid, p in base_pulses.items()
             }
-            self._active_profile = "nelson_empirical"
+            self._active_profile = base_adap.profile_name
             self._robot_status = "STANDBY"
             self._active_schedule = None
             self._schedule_step_idx = 0
@@ -322,31 +341,37 @@ class InteractiveVoiceSimulationServer:
         # -------------------------------------------------------------
         if cmd == "servo_derecha":
             self._head_pulses[23] = 250
+            self._target_head_pulses[23] = 250.0
             self._current_command = raw_cmd
             logger.info("Camera horizontal pan set to RIGHT (pulse=250)")
             return True
         elif cmd == "servo_centro":
             self._head_pulses[23] = 500
+            self._target_head_pulses[23] = 500.0
             self._current_command = raw_cmd
             logger.info("Camera horizontal pan set to CENTER (pulse=500)")
             return True
         elif cmd == "servo_izquierda":
             self._head_pulses[23] = 750
+            self._target_head_pulses[23] = 750.0
             self._current_command = raw_cmd
             logger.info("Camera horizontal pan set to LEFT (pulse=750)")
             return True
         elif cmd == "servo_arriba":
             self._head_pulses[24] = 630
+            self._target_head_pulses[24] = 630.0
             self._current_command = raw_cmd
             logger.info("Camera vertical tilt set to UP (pulse=630)")
             return True
         elif cmd == "servo_frente":
             self._head_pulses[24] = 500
+            self._target_head_pulses[24] = 500.0
             self._current_command = raw_cmd
             logger.info("Camera vertical tilt set to FRONT (pulse=500)")
             return True
         elif cmd == "servo_abajo":
             self._head_pulses[24] = 350
+            self._target_head_pulses[24] = 350.0
             self._current_command = raw_cmd
             logger.info("Camera vertical tilt set to DOWN (pulse=350)")
             return True
@@ -359,9 +384,9 @@ class InteractiveVoiceSimulationServer:
             self._walking_timer = 0.0
             self._robot_status = "STOPPED"
             self._current_command = raw_cmd
-            self._active_profile = "nelson_empirical"
-            self._servo_model.adapter = self._adapter_nelson
-            rest_pulses = self._adapter_nelson.get_pose_pulses(self.base_pose_name)
+            self._active_profile = "hiwonder_urdf_raw"
+            self._servo_model.adapter = self._adapter_raw
+            rest_pulses = self._adapter_raw.get_pose_pulses(self.base_pose_name)
             rest_pulses[23] = self._head_pulses[23]
             rest_pulses[24] = self._head_pulses[24]
             self._current_target_pulses = {sid: float(p) for sid, p in rest_pulses.items()}
@@ -371,8 +396,8 @@ class InteractiveVoiceSimulationServer:
         elif cmd == "adelante":
             logger.info("Locomotion forward commanded (duration=3.0s)")
             self._active_schedule = None
-            self._active_profile = "nelson_empirical"
-            self._servo_model.adapter = self._adapter_nelson
+            self._active_profile = "hiwonder_urdf_raw"
+            self._servo_model.adapter = self._adapter_raw
             self._gait_manager.enable()
             self._gait_manager.move(step_velocity=3, x_amplitude=0.02, y_amplitude=0, rotation_angle=0)
             self._walking_timer = 3.0
@@ -382,8 +407,8 @@ class InteractiveVoiceSimulationServer:
         elif cmd == "atras":
             logger.info("Locomotion backward commanded (duration=3.0s)")
             self._active_schedule = None
-            self._active_profile = "nelson_empirical"
-            self._servo_model.adapter = self._adapter_nelson
+            self._active_profile = "hiwonder_urdf_raw"
+            self._servo_model.adapter = self._adapter_raw
             self._gait_manager.enable()
             self._gait_manager.move(step_velocity=3, x_amplitude=-0.02, y_amplitude=0, rotation_angle=0)
             self._walking_timer = 3.0
@@ -393,8 +418,8 @@ class InteractiveVoiceSimulationServer:
         elif cmd == "izquierda":
             logger.info("Locomotion turn left commanded (duration=3.0s)")
             self._active_schedule = None
-            self._active_profile = "nelson_empirical"
-            self._servo_model.adapter = self._adapter_nelson
+            self._active_profile = "hiwonder_urdf_raw"
+            self._servo_model.adapter = self._adapter_raw
             self._gait_manager.enable()
             self._gait_manager.move(step_velocity=3, x_amplitude=0.02, y_amplitude=0, rotation_angle=8)
             self._walking_timer = 3.0
@@ -404,8 +429,8 @@ class InteractiveVoiceSimulationServer:
         elif cmd == "derecha":
             logger.info("Locomotion turn right commanded (duration=3.0s)")
             self._active_schedule = None
-            self._active_profile = "nelson_empirical"
-            self._servo_model.adapter = self._adapter_nelson
+            self._active_profile = "hiwonder_urdf_raw"
+            self._servo_model.adapter = self._adapter_raw
             self._gait_manager.enable()
             self._gait_manager.move(step_velocity=3, x_amplitude=0.02, y_amplitude=0, rotation_angle=-8)
             self._walking_timer = 3.0
@@ -510,7 +535,16 @@ class InteractiveVoiceSimulationServer:
                 except queue.Empty:
                     break
 
-            # 2. Compute actuator target pulses according to robot mode
+            # 2. Smoothly slew head servos towards commanded targets (matching physical servo firmware)
+            max_head_delta = self._head_slew_rate * self.dt
+            for hid in (23, 24):
+                diff = self._target_head_pulses[hid] - self._current_head_pulses[hid]
+                if abs(diff) <= max_head_delta:
+                    self._current_head_pulses[hid] = self._target_head_pulses[hid]
+                else:
+                    self._current_head_pulses[hid] += math.copysign(max_head_delta, diff)
+
+            # 3. Compute actuator target pulses according to robot mode
             if self._robot_status == "ACTION" and self._active_schedule is not None:
                 if self._schedule_step_idx < len(self._active_schedule):
                     row = self._active_schedule[self._schedule_step_idx]
@@ -520,14 +554,51 @@ class InteractiveVoiceSimulationServer:
                     self._schedule_step_idx += 1
                 else:
                     # Trajectory execution finished
-                    logger.info("Action trajectory completed; returning to STANDBY")
-                    self._active_schedule = None
-                    self._schedule_step_idx = 0
-                    self._robot_status = "STANDBY"
-                    self._gait_manager.enable()
-                    self._active_profile = "nelson_empirical"
-                    self._servo_model.adapter = self._adapter_nelson
-                    self._servo_model.reset_from_data(self._data)
+                    base_adap = self.base_adapter
+                    base_pulses = base_adap.get_pose_pulses(self.base_pose_name)
+                    base_pulses[23] = float(self._current_head_pulses[23])
+                    base_pulses[24] = float(self._current_head_pulses[24])
+
+                    # Check if smooth transition schedule is required to return to base pose
+                    cur_pulses = base_adap.extract_pulses_from_mujoco(
+                        self._model, self._data, quantize=False
+                    )
+                    max_diff = max(
+                        abs(cur_pulses[sid] - base_pulses[sid]) for sid in range(1, 25)
+                    )
+
+                    if max_diff > 15.0 and self._robot_status == "ACTION":
+                        logger.info(
+                            "Action trajectory ended with max joint delta %.1f ticks; "
+                            "running smooth return to %s (0.35s)",
+                            max_diff,
+                            self.base_pose_name,
+                        )
+                        settle_steps = max(2, int(round(0.35 / self.dt)))
+                        alphas = np.linspace(0.0, 1.0, settle_steps)
+                        smooth_sched = np.zeros((settle_steps, 24), dtype=np.float64)
+                        for sid in range(1, 25):
+                            p0 = float(cur_pulses[sid])
+                            p1 = float(base_pulses[sid])
+                            smooth_sched[:, sid - 1] = p0 + alphas * (p1 - p0)
+
+                        self._active_schedule = smooth_sched
+                        self._schedule_step_idx = 0
+                        self._active_profile = base_adap.profile_name
+                        self._servo_model.adapter = base_adap
+                    else:
+                        logger.info("Action trajectory completed; returning to STANDBY")
+                        self._active_schedule = None
+                        self._schedule_step_idx = 0
+                        self._robot_status = "STANDBY"
+                        self._gait_manager.enable()
+                        self._active_profile = base_adap.profile_name
+                        self._servo_model.adapter = base_adap
+                        self._servo_model.reset_from_data(self._data)
+                        self._current_target_pulses = {
+                            sid: float(p) for sid, p in base_pulses.items()
+                        }
+                        self._servo_model.command_pulses(self._current_target_pulses)
 
             elif self._robot_status == "WALKING" or self._gait_manager.is_walking:
                 if self._walking_timer > 0.0:
@@ -537,11 +608,12 @@ class InteractiveVoiceSimulationServer:
                         self._gait_manager.stop()
 
                 pulses = self._gait_manager.step(self.dt)
-                pulses[23] = float(self._head_pulses[23])
-                pulses[24] = float(self._head_pulses[24])
+                pulses[23] = float(self._current_head_pulses[23])
+                pulses[24] = float(self._current_head_pulses[24])
                 self._current_target_pulses = pulses
-                self._active_profile = "nelson_empirical"
-                self._servo_model.adapter = self._adapter_nelson
+                base_adap = self.base_adapter
+                self._active_profile = base_adap.profile_name
+                self._servo_model.adapter = base_adap
                 self._servo_model.command_pulses(pulses)
 
                 if not self._gait_manager.is_walking:
@@ -550,11 +622,11 @@ class InteractiveVoiceSimulationServer:
             else:
                 # STANDBY or STOPPED: hold current target pose overlaid with head servos
                 pulses = dict(self._current_target_pulses)
-                pulses[23] = float(self._head_pulses[23])
-                pulses[24] = float(self._head_pulses[24])
+                pulses[23] = float(self._current_head_pulses[23])
+                pulses[24] = float(self._current_head_pulses[24])
                 self._servo_model.command_pulses(pulses)
 
-            # 3. Advance actuator dynamics and MuJoCo free-base physics
+            # 4. Advance actuator dynamics and MuJoCo free-base physics
             self._servo_model.step_actuators(self._data)
             mujoco.mj_step(self._model, self._data)
 
@@ -562,15 +634,18 @@ class InteractiveVoiceSimulationServer:
             self._update_diagnostics_locked()
 
     def _physics_loop(self) -> None:
-        """Headless background physics loop stepping at 500 Hz."""
-        target_dt = self.dt
+        """Headless background physics loop stepping at 500 Hz with real-time pacing."""
+        wall_start = time.perf_counter()
+        sim_start = float(self._data.time)
+
         while self._running:
-            t0 = time.perf_counter()
-            self._step_physics_one()
-            elapsed = time.perf_counter() - t0
-            sleep_s = target_dt - elapsed
-            if sleep_s > 0:
-                time.sleep(sleep_s)
+            target_sim_time = (time.perf_counter() - wall_start) + sim_start
+            steps_taken = 0
+            while self._data.time < target_sim_time and steps_taken < 25 and self._running:
+                self._step_physics_one()
+                steps_taken += 1
+
+            time.sleep(0.001)
 
     # -------------------------------------------------------------------------
     # TCP Server & Network Receiver
@@ -720,6 +795,9 @@ class InteractiveVoiceSimulationServer:
         )
         self._tcp_thread.start()
 
+        if self.camera_server is not None:
+            self.camera_server.start()
+
         logger.info(
             "Visual 3D Digital Twin Viewer running on %s:%d. Rendering @ 60 FPS...",
             self.host,
@@ -733,22 +811,30 @@ class InteractiveVoiceSimulationServer:
                 viewer.cam.elevation = -14
                 viewer.cam.azimuth = 140
 
+                wall_start = time.perf_counter()
+                sim_start = float(self._data.time)
                 last_render_time = time.perf_counter()
                 render_dt = 1.0 / 60.0
 
                 while viewer.is_running() and self._running:
-                    step_start = time.perf_counter()
+                    loop_start = time.perf_counter()
+                    target_sim_time = (loop_start - wall_start) + sim_start
 
-                    self._step_physics_one()
+                    # Step physics to match real-time progression (cap at 25 steps per frame)
+                    steps_taken = 0
+                    while self._data.time < target_sim_time and steps_taken < 25 and self._running:
+                        self._step_physics_one()
+                        steps_taken += 1
 
                     now = time.perf_counter()
                     if now - last_render_time >= render_dt:
-                        viewer.sync()
+                        with self._lock:
+                            viewer.sync()
                         last_render_time = now
 
-                    # 500 Hz pacing (0.002s)
-                    elapsed = time.perf_counter() - step_start
-                    sleep_s = self.dt - elapsed
+                    # Pace to prevent busy-waiting if ahead of schedule
+                    elapsed = time.perf_counter() - loop_start
+                    sleep_s = min(self.dt, 0.002) - elapsed
                     if sleep_s > 0:
                         time.sleep(sleep_s)
         finally:

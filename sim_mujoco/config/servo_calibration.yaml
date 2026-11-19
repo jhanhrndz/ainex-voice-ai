@@ -524,7 +524,7 @@ servos:
     min_pulse: 0
     max_pulse: 1000
     controller_flipped: false
-    urdf_sign: -1
+    urdf_sign: 1
     offset_ticks: 0
     angular_range_rad: [-2.0944, 2.0944]
     safe_pulse_range: [250, 750]

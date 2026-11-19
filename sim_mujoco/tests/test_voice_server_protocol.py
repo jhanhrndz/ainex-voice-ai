@@ -94,15 +94,15 @@ def test_level1_camera_commands(headless_server: InteractiveVoiceSimulationServe
         assert server.head_pulses[24] == 630
         tilt_jid = mujoco.mj_name2id(server.model, mujoco.mjtObj.mjOBJ_JOINT, "head_tilt")
         tilt_qadr = server.model.jnt_qposadr[tilt_jid]
-        # At pulse 630 with urdf_sign=-1, angle is negative (-0.54 rad)
-        assert server.data.qpos[tilt_qadr] < -0.2, (
-            f"Expected tilt angle < -0.2 rad, got {server.data.qpos[tilt_qadr]}"
+        # At pulse 630 with urdf_sign=1, angle is positive (+0.54 rad, head tilted UP)
+        assert server.data.qpos[tilt_qadr] > 0.2, (
+            f"Expected tilt angle > 0.2 rad, got {server.data.qpos[tilt_qadr]}"
         )
 
         # Return to center
         sock.sendall(b"servo_centro\n")
         sock.sendall(b"servo_frente\n")
-        time.sleep(0.55)
+        time.sleep(0.85)
         assert server.head_pulses[23] == 500
         assert server.head_pulses[24] == 500
         assert abs(server.data.qpos[pan_qadr]) < 0.2
@@ -237,3 +237,39 @@ def test_level4_unrecognized_command_fail_safe(headless_server: InteractiveVoice
         assert "root_position" in diag
         assert "root_orientation_rpy" in diag
         assert "status" in diag
+
+
+# -----------------------------------------------------------------------------
+# Test 7: Action completion restores active rest posture (elbows flexed, not straight)
+# -----------------------------------------------------------------------------
+def test_action_completion_restores_active_rest_pose(headless_server: InteractiveVoiceSimulationServer):
+    """Verify that after an action completes, arms return to active rest (flexed) rather than factory zero (180° straight)."""
+    server = headless_server
+    port = server.port
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(2.0)
+        sock.connect(("127.0.0.1", port))
+
+        # Command short action or let's verify that completing schedule returns to base_pulses
+        sock.sendall(b"saluda\n")
+        time.sleep(0.3)
+        assert server.status == "ACTION"
+
+        # Wait for trajectory to complete (greet.d6a duration is ~3.5s)
+        t0 = time.time()
+        while server.status == "ACTION" and (time.time() - t0) < 5.0:
+            time.sleep(0.1)
+
+        assert server.status == "STANDBY"
+        # Verify elbows are at active rest flexion rather than factory zero (500)
+        rest_pulses = server._adapter_raw.get_pose_pulses(server.base_pose_name)
+        assert server._current_target_pulses[17] == rest_pulses[17]
+        assert server._current_target_pulses[18] == rest_pulses[18]
+        assert server._current_target_pulses[19] == rest_pulses[19]
+        assert server._current_target_pulses[20] == rest_pulses[20]
+        # In walk_ready, forearm bend servos (19, 20) are flexed forward at 40 / 960 (not straight at 500)
+        assert server._current_target_pulses[19] != 500
+        assert server._current_target_pulses[20] != 500
+        assert server._current_target_pulses[13] == rest_pulses[13]
+        assert server._current_target_pulses[14] == rest_pulses[14]

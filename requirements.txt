@@ -14,5 +14,10 @@ Pillow>=10.0.0
 # NLP & Matching
 rapidfuzz>=3.0.0
 
+# NVIDIA CUDA Acceleration (cuBLAS & cuDNN for Faster-Whisper / CTranslate2 on Windows GPU)
+nvidia-cublas-cu12>=12.1.0
+nvidia-cudnn-cu12>=9.0.0
+nvidia-cuda-nvrtc-cu12>=12.1.0
+
 # Networking & HTTP Client
 requests>=2.31.0

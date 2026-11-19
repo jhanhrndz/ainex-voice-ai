@@ -224,6 +224,7 @@ class SyntheticCameraServer:
         """Background thread dedicated to offscreen rendering and frame encoding."""
         try:
             renderer = mujoco.Renderer(self.model, height=self.height, width=self.width)
+            render_data = mujoco.MjData(self.model)
         except Exception as e:
             logger.error("Failed to initialize MuJoCo Renderer: %s", e)
             return
@@ -234,8 +235,13 @@ class SyntheticCameraServer:
             t0 = time.perf_counter()
             try:
                 with self.lock:
-                    renderer.update_scene(self.data, camera=self.camera_name)
-                    rgb = renderer.render()
+                    render_data.qpos[:] = self.data.qpos[:]
+                    render_data.qvel[:] = self.data.qvel[:]
+                    render_data.time = self.data.time
+                    mujoco.mj_forward(self.model, render_data)
+
+                renderer.update_scene(render_data, camera=self.camera_name)
+                rgb = renderer.render()
 
                 bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
                 ret, jpeg = cv2.imencode(

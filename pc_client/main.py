@@ -6,15 +6,22 @@ import threading
 import warnings
 
 # Inyectar paths de NVIDIA antes de cargar cualquier otra librería (Torch/Whisper)
-_venv_base = sys.prefix
-_cublas_bin = os.path.join(_venv_base, 'Lib', 'site-packages', 'nvidia', 'cublas', 'bin')
-_cudnn_bin = os.path.join(_venv_base, 'Lib', 'site-packages', 'nvidia', 'cudnn', 'bin')
-if os.path.exists(_cublas_bin):
-    if hasattr(os, 'add_dll_directory'): os.add_dll_directory(_cublas_bin)
-    os.environ['PATH'] = _cublas_bin + ';' + os.environ.get('PATH', '')
-if os.path.exists(_cudnn_bin):
-    if hasattr(os, 'add_dll_directory'): os.add_dll_directory(_cudnn_bin)
-    os.environ['PATH'] = _cudnn_bin + ';' + os.environ.get('PATH', '')
+_candidate_bases = [
+    sys.prefix,
+    os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'venv')),
+    os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'sim_mujoco', '.venv')),
+]
+for _base in _candidate_bases:
+    for _pkg in ('cublas', 'cudnn', 'cuda_nvrtc', 'cuda_runtime'):
+        _bin_dir = os.path.join(_base, 'Lib', 'site-packages', 'nvidia', _pkg, 'bin')
+        if os.path.isdir(_bin_dir):
+            if hasattr(os, 'add_dll_directory'):
+                try:
+                    os.add_dll_directory(_bin_dir)
+                except (AttributeError, OSError):
+                    pass
+            if _bin_dir not in os.environ.get('PATH', ''):
+                os.environ['PATH'] = _bin_dir + ';' + os.environ.get('PATH', '')
 
 warnings.filterwarnings("ignore")
 
@@ -35,6 +42,8 @@ comando_cola = queue.Queue()
 segmentos_pendientes = queue.Queue()
 modo_exploracion_evento = threading.Event()
 detener_evento = threading.Event()
+vigilancia_en_curso = threading.Event()
+cancelar_vigilancia_evento = threading.Event()
 ultimo_tiempo_comando = time.time()
 
 # Instanciar motores
@@ -60,13 +69,19 @@ def procesar_audio_capturado(audio_bytes):
         print(f"🙉 [Ignorado, sin wake word '{NOMBRE_ROBOT}']: \"{texto}\"")
         return
 
+    # Si la vigilancia facial estaba en curso, cancelarla de inmediato para priorizar la voz
+    if vigilancia_en_curso.is_set():
+        cancelar_vigilancia_evento.set()
+
     texto_comando = nlp.quitar_wake_word(texto_norm, palabra_wake)
 
     if nlp.es_orden_de_parar(texto_comando):
         print("🛑 [ORDEN DE PARADA INMEDIATA] Deteniendo robot...")
+        cancelar_vigilancia_evento.set()
         modo_exploracion_evento.clear()
         detener_evento.set()
         robot_client.enviar_comando("parar")
+        robot_client.centrar_cabeza(forzar=True)
         return
 
     intent_id, score, ambiguo = nlp.clasificar_intencion(texto_comando)
@@ -134,25 +149,40 @@ def main():
 
     try:
         thread_exploracion = None
+        thread_vigilancia = None
 
         while True:
-            if not modo_exploracion_evento.is_set():
+            # Disparar vigilancia facial en segundo plano de manera no bloqueante
+            if not modo_exploracion_evento.is_set() and not vigilancia_en_curso.is_set():
                 if (time.time() - ultimo_tiempo_comando) > TIEMPO_INACTIVIDAD_MAX:
-                    def rutina_de_saludo():
-                        tts.speak("¡Hola! ¡Qué gusto verte!")
-                        robot_client.enviar_comando("saluda")
-                        time.sleep(3.5)
-                    
-                    ejecutar_ronda_vigilancia_yunet(
-                        robot_client, 
-                        vision_client.tomar_foto, 
-                        rutina_de_saludo
-                    )
+                    cancelar_vigilancia_evento.clear()
+                    vigilancia_en_curso.set()
+
+                    def worker_vigilancia():
+                        try:
+                            def rutina_de_saludo():
+                                tts.speak("¡Hola! ¡Qué gusto verte!")
+                                robot_client.enviar_comando("saluda")
+
+                            ejecutar_ronda_vigilancia_yunet(
+                                robot_client,
+                                vision_client.tomar_foto,
+                                rutina_de_saludo,
+                                cancelar_evento=cancelar_vigilancia_evento
+                            )
+                        finally:
+                            vigilancia_en_curso.clear()
+
+                    thread_vigilancia = threading.Thread(target=worker_vigilancia, daemon=True)
+                    thread_vigilancia.start()
                     ultimo_tiempo_comando = time.time()
 
             try:
-                intent_id = comando_cola.get(timeout=0.5)
+                intent_id = comando_cola.get(timeout=0.2)
                 ultimo_tiempo_comando = time.time()
+                # Prioridad total a la voz: cancelar cualquier ronda de vigilancia activa
+                if vigilancia_en_curso.is_set():
+                    cancelar_vigilancia_evento.set()
             except queue.Empty:
                 if thread_exploracion is not None and not thread_exploracion.is_alive():
                     modo_exploracion_evento.clear()
@@ -161,9 +191,11 @@ def main():
 
             if intent_id == "parar":
                 print(f"🛑 [{NOMBRE_ROBOT}]: Deteniendo robot...")
+                cancelar_vigilancia_evento.set()
                 modo_exploracion_evento.clear()
                 detener_evento.set()
                 robot_client.enviar_comando("parar")
+                robot_client.centrar_cabeza(forzar=True)
                 if thread_exploracion is not None and thread_exploracion.is_alive():
                     thread_exploracion.join(timeout=5)
                 thread_exploracion = None
@@ -203,7 +235,12 @@ def main():
         print("\n⏹️ Interrupción por teclado")
     finally:
         app_activa = False
+        cancelar_vigilancia_evento.set()
         audio_capture.detener()
+        try:
+            robot_client.centrar_cabeza(forzar=True)
+        except Exception:
+            pass
         robot_client.cerrar()
 
 if __name__ == "__main__":
