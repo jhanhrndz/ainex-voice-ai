@@ -1,0 +1,2 @@
+# Placeholder para conservar el directorio shared/models en control de versiones.
+# Aquí se exportarán las políticas entrenadas de RL (ej. ainex_bipedal_policy.onnx).

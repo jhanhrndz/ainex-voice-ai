@@ -1,0 +1,46 @@
+# Posturas base y referencias cinemáticas canónicas del robot AiNex Nelson
+
+postures:
+  # Postura de marcha y guardia estable calibrada en laboratorio
+  walk_ready:
+    torso_target_height_m: 0.207
+    torso_pitch_deg: 0.0
+    torso_roll_deg: 0.0
+    head:
+      servo_23: 500  # head_pan
+      servo_24: 500  # head_tilt
+    left_arm:
+      servo_13: 500
+      servo_15: 700
+      servo_17: 200
+      servo_19: 500
+      servo_21: 500
+    right_arm:
+      servo_14: 500
+      servo_16: 300
+      servo_18: 800
+      servo_20: 500
+      servo_22: 500
+    left_leg:
+      servo_1: 500   # l_hip_yaw
+      servo_3: 500   # l_hip_roll
+      servo_5: 650   # l_hip_pitch
+      servo_7: 200   # l_knee
+      servo_9: 650   # l_ank_pitch
+      servo_11: 500  # l_ank_roll
+    right_leg:
+      servo_2: 500   # r_hip_yaw
+      servo_4: 500   # r_hip_roll
+      servo_6: 350   # r_hip_pitch
+      servo_8: 800   # r_knee
+      servo_10: 350  # r_ank_pitch
+      servo_12: 500  # r_ank_roll
+
+  # Postura erguida vertical (stand)
+  stand_neutral:
+    torso_target_height_m: 0.238
+    head:
+      servo_23: 500
+      servo_24: 500
+    all_legs: 500
+    all_arms: 500

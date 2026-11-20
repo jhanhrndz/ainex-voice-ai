@@ -4,11 +4,13 @@ __pycache__/
 *$py.class
 *.so
 
-# Entornos virtuales
+# Entornos virtuales en cualquier nivel del monorepo
 .venv/
 venv/
 ENV/
 env/
+**/.venv/
+**/venv/
 .env
 
 # Archivos de captura y datos en tiempo de ejecución
@@ -17,6 +19,8 @@ capturas/
 *.jpeg
 *.png
 !docs/**
+!rl_simulation/docs/**
+!voice_system/docs/**
 *.mkv
 *.mp4
 *.avi
@@ -44,7 +48,9 @@ MUJOCO_LOG.TXT
 .DS_Store
 Thumbs.db
 
-# Modelos pesados temporales
+# Modelos pesados temporales y checkpoints de entrenamiento
 *.pt
 *.bin
 *.safetensors
+rl_simulation/logs/checkpoints/
+rl_simulation/logs/tensorboard/
