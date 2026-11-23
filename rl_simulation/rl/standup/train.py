@@ -31,9 +31,11 @@ from rl_simulation.rl.common.callbacks import AiNexTelemetryCallback
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train AiNex Humanoid Standup Recovery Policy (PPO)")
     parser.add_argument("--timesteps", type=int, default=200000, help="Total timesteps to train")
+    parser.add_argument("--n-envs", type=int, default=4, help="Number of parallel environments (accelerates training)")
     parser.add_argument("--learning-rate", type=float, default=3e-4, help="PPO learning rate")
-    parser.add_argument("--n-steps", type=int, default=2048, help="PPO rollout steps per update")
+    parser.add_argument("--n-steps", type=int, default=2048, help="PPO rollout steps per update across envs")
     parser.add_argument("--batch-size", type=int, default=64, help="PPO minibatch size")
+    parser.add_argument("--ent-coef", type=float, default=0.01, help="Entropy coefficient")
     parser.add_argument(
         "--fall-mode",
         type=str,
@@ -49,11 +51,12 @@ def main() -> None:
     print("=" * 70)
     print("  AINEX HUMANOID STANDUP RECOVERY TRAINING (PPO - HEADLESS)")
     print("=" * 70)
-    print(f"Total Timesteps: {args.timesteps:,}")
-    print(f"Fall Mode:       {args.fall_mode}")
-    print(f"Learning Rate:   {args.learning_rate}")
-    print(f"Rollout n_steps: {args.n_steps}")
-    print(f"Batch Size:      {args.batch_size}")
+    print(f"Total Timesteps:     {args.timesteps:,}")
+    print(f"Fall Mode:           {args.fall_mode}")
+    print(f"Parallel Envs:       {args.n_envs}x")
+    print(f"Learning Rate:       {args.learning_rate}")
+    print(f"Rollout n_steps:     {args.n_steps}")
+    print(f"Batch Size:          {args.batch_size}")
 
     log_dir = RL_DIR / "logs"
     tb_dir = log_dir / "tensorboard" / "standup"
@@ -61,8 +64,9 @@ def main() -> None:
     tb_dir.mkdir(parents=True, exist_ok=True)
     chk_dir.mkdir(parents=True, exist_ok=True)
 
-    raw_env = AiNexStandupEnv(initial_fall_mode=args.fall_mode)
-    dummy_env = DummyVecEnv([lambda: raw_env])
+    n_envs = max(1, args.n_envs)
+    raw_envs = [AiNexStandupEnv(initial_fall_mode=args.fall_mode) for _ in range(n_envs)]
+    dummy_env = DummyVecEnv([lambda e=e: e for e in raw_envs])
     monitored = VecMonitor(dummy_env)
     vec_env = VecNormalize(
         monitored,
@@ -88,7 +92,7 @@ def main() -> None:
         gamma=0.99,
         gae_lambda=0.95,
         clip_range=0.2,
-        ent_coef=0.002,
+        ent_coef=args.ent_coef,
         policy_kwargs=policy_kwargs,
         tensorboard_log=str(tb_dir),
         verbose=1,

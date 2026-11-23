@@ -100,7 +100,7 @@ class AiNexStandupEnv(gym.Env):
 
         # Joint-specific action scale ranges (radians) around push-ready nominal posture:
         # Legs: ankles (0.6 rad), pitch (1.0 rad), knees deep flex (1.9 rad), hips (1.4 rad)
-        # Arms: shoulders pitch (1.4 rad), roll (0.8 rad), elbow yaw (0.6 rad), elbow pitch (1.2 rad)
+        # Arms: shoulders pitch (1.2 rad), roll (0.4 rad), elbow yaw (0.5 rad), elbow pitch (1.0 rad)
         self.joint_action_ranges = np.array([
             0.60,  # 01 l_ank_roll
             0.60,  # 02 r_ank_roll
@@ -114,20 +114,20 @@ class AiNexStandupEnv(gym.Env):
             0.60,  # 10 r_hip_roll
             0.50,  # 11 l_hip_yaw
             0.50,  # 12 r_hip_yaw
-            1.40,  # 13 l_sho_pitch (centered for push-up)
-            1.40,  # 14 r_sho_pitch (centered for push-up)
-            0.80,  # 15 l_sho_roll (lateral hand planting)
-            0.80,  # 16 r_sho_roll (lateral hand planting)
-            0.60,  # 17 l_el_yaw
-            0.60,  # 18 r_el_yaw
-            1.20,  # 19 l_el_pitch (elbow push flexion)
-            1.20,  # 20 r_el_pitch (elbow push flexion)
+            1.20,  # 13 l_sho_pitch (centered for push-up)
+            1.20,  # 14 r_sho_pitch (centered for push-up)
+            0.40,  # 15 l_sho_roll (tucked under chest at natural width)
+            0.40,  # 16 r_sho_roll (tucked under chest at natural width)
+            0.50,  # 17 l_el_yaw
+            0.50,  # 18 r_el_yaw
+            1.00,  # 19 l_el_pitch (elbow push flexion)
+            1.00,  # 20 r_el_pitch (elbow push flexion)
         ], dtype=np.float32)
 
         # Standup-ready nominal joint posture:
         # Legs: walk_ready crouch
-        # Arms: shoulders pitched forward (+1.2 rad) & rolled out (±0.7 rad) with bent elbows (-1.2 rad)
-        #       placing palms directly on the floor in front of chest ready to push.
+        # Arms: shoulders pitched forward (+1.2 rad) & tucked directly under chest (±1.35 rad) with bent elbows (-1.2 rad)
+        #       placing palms directly on the floor in front of chest at natural shoulder width (~18 cm span) ready to push.
         self.nominal_rads = np.zeros(20, dtype=np.float32)
         for i, sid in enumerate(self.active_servo_ids):
             if sid <= 12:
@@ -135,9 +135,9 @@ class AiNexStandupEnv(gym.Env):
             elif sid in (13, 14):
                 self.nominal_rads[i] = 1.20  # shoulders pitched forward
             elif sid == 15:
-                self.nominal_rads[i] = -0.70  # left shoulder abducted outwards
+                self.nominal_rads[i] = -1.35  # left shoulder under chest (natural shoulder width)
             elif sid == 16:
-                self.nominal_rads[i] = 0.70   # right shoulder abducted outwards
+                self.nominal_rads[i] = 1.35   # right shoulder under chest (natural shoulder width)
             elif sid in (17, 18):
                 self.nominal_rads[i] = 0.00   # neutral elbow yaw
             elif sid in (19, 20):
@@ -173,8 +173,8 @@ class AiNexStandupEnv(gym.Env):
             dtype=np.float32,
         )
 
-        # Action low-pass filter factor
-        self.filter_alpha = 0.60
+        # Action low-pass filter factor (0.35 = agile response without servo jerk)
+        self.filter_alpha = 0.35
         self.filtered_action = np.zeros(20, dtype=np.float32)
 
         self.step_count = 0
