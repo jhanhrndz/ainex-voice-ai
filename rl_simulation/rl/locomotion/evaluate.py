@@ -97,7 +97,10 @@ def evaluate(
         ep_rolls: List[float] = []
         ep_pitches: List[float] = []
 
+        last_x = x_start
+
         while not done:
+            last_x = float(underlying_env.data.qpos[0])
             action, _ = model.predict(obs, deterministic=deterministic)
             obs, reward, dones, infos = vec_env.step(action)
             done = dones[0]
@@ -109,7 +112,8 @@ def evaluate(
             ep_rolls.append(abs(float(info.get("roll_deg", 0.0))))
             ep_pitches.append(abs(float(info.get("pitch_diff_deg", 0.0))))
 
-        x_end = float(underlying_env.data.qpos[0])
+        # If terminal info has robot_x, use it, else last_x
+        x_end = float(info.get("robot_x", last_x))
         dist = x_end - x_start
         duration = steps * underlying_env.control_dt
         speed = dist / max(duration, 1e-4)

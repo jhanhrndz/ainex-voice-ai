@@ -370,6 +370,7 @@ class AiNexBipedalEnv(gym.Env):
         truncated = bool(self.step_count >= self.max_episode_steps)
 
         info = {
+            "robot_x": float(self.data.qpos[0]),
             "reward_progreso": float(r_progreso),
             "reward_postura": float(r_postura),
             "reward_supervivencia": float(r_supervivencia),
