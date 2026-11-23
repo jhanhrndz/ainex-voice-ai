@@ -64,6 +64,7 @@ class LiveViewerCallback(BaseCallback):
         viewer: Any,
         env: Any,
         fps: int = 50,
+        speed: float = 1.0,
         min_z: float = 0.08,
         max_z: float = 0.35,
         verbose: int = 0,
@@ -71,7 +72,9 @@ class LiveViewerCallback(BaseCallback):
         super().__init__(verbose)
         self.viewer = viewer
         self.env = env
-        self.dt = 1.0 / max(1, fps)
+        self.fps = fps
+        self.speed = float(speed)
+        self.dt = (1.0 / max(1, fps)) / max(0.1, self.speed) if self.speed > 0 else 0.0
         self.min_z = float(min_z)
         self.max_z = float(max_z)
 
@@ -96,8 +99,9 @@ class LiveViewerCallback(BaseCallback):
 
         self.viewer.sync()
 
-        elapsed = time.perf_counter() - t0
-        if elapsed < self.dt:
-            time.sleep(self.dt - elapsed)
+        if self.dt > 0:
+            elapsed = time.perf_counter() - t0
+            if elapsed < self.dt:
+                time.sleep(self.dt - elapsed)
 
         return True

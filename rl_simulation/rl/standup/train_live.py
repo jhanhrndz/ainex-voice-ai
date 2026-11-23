@@ -37,6 +37,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Live 3D Visual Training for AiNex Standup Recovery")
     parser.add_argument("--timesteps", type=int, default=100000, help="Timesteps to train while visualizing")
     parser.add_argument("--fps", type=int, default=50, help="Display frame rate (Hz)")
+    parser.add_argument("--speed", type=float, default=1.0, help="Simulation playback speed multiplier (e.g. 1.0 = real-time, 2.0 = 2x, 0 = max uncapped)")
     parser.add_argument("--learning-rate", type=float, default=3e-4, help="Learning rate")
     parser.add_argument(
         "--fall-mode",
@@ -114,7 +115,14 @@ def main() -> None:
         viewer.cam.elevation = -18.0
         viewer.cam.azimuth = 125.0
 
-        live_cb = LiveViewerCallback(viewer=viewer, env=raw_env, fps=args.fps, min_z=0.08, max_z=0.35)
+        live_cb = LiveViewerCallback(
+            viewer=viewer,
+            env=raw_env,
+            fps=args.fps,
+            speed=args.speed,
+            min_z=0.08,
+            max_z=0.35,
+        )
         telem_cb = AiNexTelemetryCallback(verbose=0)
 
         try:
