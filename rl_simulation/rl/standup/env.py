@@ -21,6 +21,7 @@ from gymnasium import spaces
 import mujoco
 import numpy as np
 
+from rl_simulation.bridge.simulated_standup import SimulatedStandupManager
 from rl_simulation.core.pulse_adapter import PulseAdapter
 
 
@@ -65,7 +66,7 @@ class AiNexStandupEnv(gym.Env):
         self.control_dt = self.dt_sim * self.n_substeps  # 0.020 s
 
         # 2. Kinematics and Actuators
-        self.adapter = PulseAdapter(profile="nelson_empirical")
+        self.adapter = PulseAdapter(profile="hiwonder_urdf_raw")
         self.nominal_pulses = self.adapter.get_pose_pulses("walk_ready")
 
         # 20 controlled servos: 1..12 legs + 13..20 arms
@@ -98,49 +99,39 @@ class AiNexStandupEnv(gym.Env):
                 raise ValueError(f"No actuator found driving joint {jname} (servo {sid})")
             self.servo_to_actuator_idx[i] = act_id
 
-        # Joint-specific action scale ranges (radians) around nominal posture:
-        # Constrain lateral ankle and hip roll to 0.20 rad to prevent rolling onto sides
-        self.joint_action_ranges = np.array([
-            0.20,  # 01 l_ank_roll (constrained for lateral stability)
-            0.20,  # 02 r_ank_roll (constrained for lateral stability)
-            0.60,  # 03 l_ank_pitch
-            0.60,  # 04 r_ank_pitch
-            1.20,  # 05 l_knee
-            1.20,  # 06 r_knee
-            1.00,  # 07 l_hip_pitch
-            1.00,  # 08 r_hip_pitch
-            0.20,  # 09 l_hip_roll (constrained for lateral stability)
-            0.20,  # 10 r_hip_roll (constrained for lateral stability)
-            0.25,  # 11 l_hip_yaw
-            0.25,  # 12 r_hip_yaw
-            1.20,  # 13 l_sho_pitch (centered for push-up)
-            1.20,  # 14 r_sho_pitch (centered for push-up)
-            0.40,  # 15 l_sho_roll (tucked under chest at natural width)
-            0.40,  # 16 r_sho_roll (tucked under chest at natural width)
-            0.50,  # 17 l_el_yaw
-            0.50,  # 18 r_el_yaw
-            1.00,  # 19 l_el_pitch (elbow push flexion)
-            1.00,  # 20 r_el_pitch (elbow push flexion)
+        # 3. Kinematic Standup Reference Trajectory Generator
+        self.standup_manager = SimulatedStandupManager(adapter=self.adapter)
+        self.current_fall_mode = self.initial_fall_mode
+
+        # Residual RL action scale authority (radians) around kinematic reference q_ref(t):
+        # Constrained to prevent self-collision or tipping while granting sufficient balance authority.
+        self.residual_scale = np.array([
+            0.10,  # 01 l_ank_roll
+            0.10,  # 02 r_ank_roll
+            0.12,  # 03 l_ank_pitch
+            0.12,  # 04 r_ank_pitch
+            0.12,  # 05 l_knee
+            0.12,  # 06 r_knee
+            0.12,  # 07 l_hip_pitch
+            0.12,  # 08 r_hip_pitch
+            0.10,  # 09 l_hip_roll
+            0.10,  # 10 r_hip_roll
+            0.08,  # 11 l_hip_yaw
+            0.08,  # 12 r_hip_yaw
+            0.10,  # 13 l_sho_pitch
+            0.10,  # 14 r_sho_pitch
+            0.10,  # 15 l_sho_roll
+            0.10,  # 16 r_sho_roll
+            0.08,  # 17 l_el_yaw
+            0.08,  # 18 r_el_yaw
+            0.10,  # 19 l_el_pitch
+            0.10,  # 20 r_el_pitch
         ], dtype=np.float32)
 
-        # Standup-ready nominal joint posture:
-        # Legs: walk_ready crouch
-        # Arms: shoulders pitched forward (+1.2 rad) & tucked directly under chest (±1.35 rad) with bent elbows (-1.2 rad)
-        #       placing palms directly on the floor in front of chest at natural shoulder width (~18 cm span) ready to push.
+        # Standup-ready nominal joint posture (fallback / reference)
         self.nominal_rads = np.zeros(20, dtype=np.float32)
         for i, sid in enumerate(self.active_servo_ids):
-            if sid <= 12:
-                self.nominal_rads[i] = self.adapter.pulse_to_rad(sid, self.nominal_pulses[sid])
-            elif sid in (13, 14):
-                self.nominal_rads[i] = 1.20  # shoulders pitched forward
-            elif sid == 15:
-                self.nominal_rads[i] = -1.35  # left shoulder under chest (natural shoulder width)
-            elif sid == 16:
-                self.nominal_rads[i] = 1.35   # right shoulder under chest (natural shoulder width)
-            elif sid in (17, 18):
-                self.nominal_rads[i] = 0.00   # neutral elbow yaw
-            elif sid in (19, 20):
-                self.nominal_rads[i] = -1.20  # elbows bent ready to press
+            self.nominal_rads[i] = self.adapter.pulse_to_rad(sid, self.nominal_pulses[sid])
 
         self.base_link_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
         self.floor_geom_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "floor")
@@ -156,7 +147,7 @@ class AiNexStandupEnv(gym.Env):
         self.ltouch_adr = self.model.sensor_adr[self.sensor_ltouch_id]
         self.rtouch_adr = self.model.sensor_adr[self.sensor_rtouch_id]
 
-        # 3. Spaces: 20 continuous actuator actions [-1, 1]
+        # 4. Spaces: 20 continuous actuator actions [-1, 1]
         self.action_space = spaces.Box(
             low=-1.0,
             high=1.0,
@@ -172,14 +163,38 @@ class AiNexStandupEnv(gym.Env):
             dtype=np.float32,
         )
 
-        # Action low-pass filter factor (0.60 = smooth, stable response without servo jerk)
-        self.filter_alpha = 0.60
+        # Action low-pass filter factor (0.70 = ultra-smooth, stable response without servo jerk)
+        self.filter_alpha = 0.70
         self.filtered_action = np.zeros(20, dtype=np.float32)
 
         self.step_count = 0
         self.standing_counter = 0
         self.prev_action = np.zeros(20, dtype=np.float32)
+        self.prev_prev_action = np.zeros(20, dtype=np.float32)
         self._viewer = None
+
+    def _get_lowest_geom_z(self) -> float:
+        """Compute exact analytical lowest floor clearance across all collision geoms."""
+        lowest = 999.0
+        for gid in range(1, self.model.ngeom):
+            if self.model.geom_contype[gid] == 0:
+                continue
+            z_c = float(self.data.geom_xpos[gid, 2])
+            R = self.data.geom_xmat[gid].reshape(3, 3)
+            gtype = self.model.geom_type[gid]
+            size = self.model.geom_size[gid]
+            if gtype == 6:  # Box (e.g. feet)
+                half_z = abs(R[2, 0]) * size[0] + abs(R[2, 1]) * size[1] + abs(R[2, 2]) * size[2]
+            elif gtype == 2:  # Sphere
+                half_z = float(size[0])
+            elif gtype == 3:  # Capsule
+                half_z = max(abs(R[2, 0]), abs(R[2, 1]), abs(R[2, 2])) * size[1] + size[0]
+            else:
+                half_z = float(max(size[0], size[1], size[2]))
+            bottom_z = z_c - half_z
+            if bottom_z < lowest:
+                lowest = bottom_z
+        return lowest
 
     def reset(
         self,
@@ -193,40 +208,13 @@ class AiNexStandupEnv(gym.Env):
         # Determine fall mode
         mode = self.initial_fall_mode
         if mode == "random":
-            mode = "crouch" if self.np_random.random() < 0.5 else "prone"
+            mode = "crouch" if self.np_random.random() < 0.3 else "prone"
+        self.current_fall_mode = mode
 
-        # Initialize joint pulses based on posture mode
-        init_pulses = dict(self.nominal_pulses)
-        if mode == "crouch":
-            # Cuclillas: knees bent, hips flexed forward, ankles pitched, feet flat
-            init_pulses[3] = 700  # l_ank_pitch
-            init_pulses[4] = 300  # r_ank_pitch
-            init_pulses[5] = 700  # l_knee
-            init_pulses[6] = 300  # r_knee
-            init_pulses[7] = 300  # l_hip_pitch
-            init_pulses[8] = 700  # r_hip_pitch
-            pitch_angle = self.np_random.uniform(-0.03, 0.03)
-            yaw_noise = self.np_random.uniform(-0.03, 0.03)
-        elif mode == "prone":
-            # Decúbito prono con recogida cuadrupédica (Hiwonder lie_to_stand.d6a fase 1)
-            init_pulses[3] = 830  # l_ank_pitch
-            init_pulses[4] = 170  # r_ank_pitch
-            init_pulses[5] = 740  # l_knee
-            init_pulses[6] = 260  # r_knee
-            init_pulses[7] = 120  # l_hip_pitch
-            init_pulses[8] = 880  # r_hip_pitch
-            init_pulses[13] = 700 # l_sho_pitch
-            init_pulses[14] = 300 # r_sho_pitch
-            init_pulses[15] = 200 # l_sho_roll
-            init_pulses[16] = 800 # r_sho_roll
-            init_pulses[17] = 300 # l_el_pitch
-            init_pulses[18] = 700 # r_el_pitch
-            pitch_angle = -math.radians(45.0) + self.np_random.uniform(-0.05, 0.05)
-            yaw_noise = self.np_random.uniform(-0.05, 0.05)
-        else:
-            # Decúbito supino (boca arriba): pitch ~ +90 deg
-            pitch_angle = math.pi / 2.0 + self.np_random.uniform(-0.08, 0.08)
-            yaw_noise = self.np_random.uniform(-0.05, 0.05)
+        # Query initial keyframe posture and orientation from standup manager
+        init_pulses, pitch_base, z_init = self.standup_manager.get_initial_posture(mode)
+        pitch_angle = pitch_base + float(self.np_random.uniform(-0.03, 0.03))
+        yaw_noise = float(self.np_random.uniform(-0.03, 0.03))
 
         # Apply posture to joints
         self.adapter.apply_pulses_to_mujoco(self.model, self.data, init_pulses, set_qpos=True, set_ctrl=True)
@@ -234,22 +222,16 @@ class AiNexStandupEnv(gym.Env):
         # Position robot lying/crouching on the floor without initial floor penetration
         self.data.qpos[0] = 0.0
         self.data.qpos[1] = 0.0
-        self.data.qpos[2] = 0.30  # Start elevated
+        self.data.qpos[2] = z_init
         self.data.qpos[3] = math.cos(pitch_angle / 2.0)
         self.data.qpos[4] = 0.0
         self.data.qpos[5] = math.sin(pitch_angle / 2.0)
         self.data.qpos[6] = math.sin(yaw_noise / 2.0)
 
-        # Compute lowest point among all robot collision geoms
+        # Lower robot until lowest geom touches floor flush (z = 0.001)
         mujoco.mj_forward(self.model, self.data)
-        lowest_z = 999.0
-        for gid in range(1, self.model.ngeom):
-            g_z = float(self.data.geom_xpos[gid, 2] - np.max(self.model.geom_size[gid]))
-            if g_z < lowest_z:
-                lowest_z = g_z
-
-        # Lower robot until lowest geom touches floor flush (z = 0.002)
-        self.data.qpos[2] -= (lowest_z - 0.002)
+        lowest_z = self._get_lowest_geom_z()
+        self.data.qpos[2] -= (lowest_z - 0.001)
         self.data.qvel[:] = 0.0
         mujoco.mj_forward(self.model, self.data)
 
@@ -260,6 +242,7 @@ class AiNexStandupEnv(gym.Env):
         self.step_count = 0
         self.standing_counter = 0
         self.prev_action = np.zeros(20, dtype=np.float32)
+        self.prev_prev_action = np.zeros(20, dtype=np.float32)
         self.filtered_action[:] = 0.0
 
         obs = self._get_obs()
@@ -278,23 +261,27 @@ class AiNexStandupEnv(gym.Env):
         # 1. Low-Pass Filter on actions to prevent jerky servo movements
         self.filtered_action = self.filter_alpha * self.filtered_action + (1.0 - self.filter_alpha) * action
 
-        # 2. Apply control action scaled per joint range and clipped to valid actuator limits
+        # 2. Kinematic Reference Pose at simulation time t
+        sim_time = self.step_count * self.control_dt
+        q_ref = self.standup_manager.get_ref_joint_rads(sim_time, mode=self.current_fall_mode)
+
+        # 3. Apply residual control action scaled per joint range and clipped to valid actuator limits
         for i, sid in enumerate(self.active_servo_ids):
             act_id = self.servo_to_actuator_idx[i]
-            target_rad = self.nominal_rads[i] + self.joint_action_ranges[i] * self.filtered_action[i]
+            target_rad = q_ref[i] + self.residual_scale[i] * self.filtered_action[i]
             ctrl_min, ctrl_max = self.model.actuator_ctrlrange[act_id]
             self.data.ctrl[act_id] = np.clip(target_rad, ctrl_min, ctrl_max)
 
-        # 3. Step MuJoCo physics (10 substeps of 0.002s = 0.020s at 50 Hz)
+        # 4. Step MuJoCo physics (10 substeps of 0.002s = 0.020s at 50 Hz)
         for _ in range(self.n_substeps):
             mujoco.mj_step(self.model, self.data)
 
-        # 4. State observations & orientation
+        # 5. State observations & orientation
         obs = self._get_obs()
         z_torso = float(self.data.qpos[2])
         roll, pitch = float(obs[0]), float(obs[1])
 
-        # 5. Anti-Cheat Multicriteria Standup Reward Shaping
+        # 6. Anti-Cheat Multicriteria Standup Reward Shaping
         height_progress = max(0.0, (z_torso - 0.08) / (self.target_standing_height - 0.08))
         l_touch = float(obs[-2])
         r_touch = float(obs[-1])
@@ -314,16 +301,12 @@ class AiNexStandupEnv(gym.Env):
 
         # C. Upright vertical orientation reward (pitch -> 0, roll -> 0)
         upright_factor = max(0.0, math.cos(pitch)) * max(0.0, math.cos(roll))
-        r_upright = 4.0 * (upright_factor ** 3) if (z_torso > 0.14 and abs_roll < math.radians(25.0)) else 0.0
+        r_upright = 5.0 * (upright_factor ** 3) if (z_torso > 0.13 and abs_roll < math.radians(25.0)) else 0.0
 
         # D. Foot ground support reward (proportional to elevation)
         r_feet = 2.0 * feet_touch_factor * min(height_progress, 1.0)
 
-        # E. Knee tuck / crouch progression (encourages legs tucking under elevated torso)
-        knee_flex = (abs(float(self.data.qpos[self.active_qpos_indices[4]])) + abs(float(self.data.qpos[self.active_qpos_indices[5]]))) / 2.0
-        r_tuck = 1.5 * min(knee_flex / 1.5, 1.0) if (z_torso > 0.10 and abs_roll < math.radians(30.0)) else 0.0
-
-        # F. Standing stability & success (strict criteria: BOTH feet planted, vertical upright)
+        # E. Standing stability & success (strict criteria: BOTH feet planted, vertical upright)
         is_standing = bool(
             z_torso >= 0.190
             and abs(pitch) < math.radians(14.0)
@@ -334,14 +317,18 @@ class AiNexStandupEnv(gym.Env):
 
         if is_standing:
             self.standing_counter += 1
-            r_standing = 8.0 + 0.3 * min(self.standing_counter, 50)
+            r_standing = 10.0 + 0.4 * min(self.standing_counter, 50)
         else:
             self.standing_counter = max(0, self.standing_counter - 1)
             r_standing = 0.0
 
-        # G. Effort, smoothness, and arm symmetry costs
-        c_effort = 0.003 * float(np.sum(action ** 2))
-        c_smoothness = 0.010 * float(np.sum((action - self.prev_action) ** 2))
+        # F. Effort, smoothness, jerk, and arm symmetry costs
+        c_effort = 0.002 * float(np.sum(action ** 2))
+        c_smoothness = 0.005 * float(np.sum((action - self.prev_action) ** 2))
+
+        # 2nd-order Jerk penalty: eliminates high-frequency motor vibration and tremors
+        jerk = self.filtered_action - 2.0 * self.prev_action + self.prev_prev_action
+        c_jerk = 0.030 * float(np.sum(jerk ** 2))
 
         # Arm symmetry cost: enforces coordinated bilateral push (arms mirror each other)
         # (idx 12/13=sho_pitch, 14/15=sho_roll, 16/17=el_yaw, 18/19=el_pitch)
@@ -349,24 +336,26 @@ class AiNexStandupEnv(gym.Env):
         asym_sho_roll = (self.filtered_action[14] + self.filtered_action[15]) ** 2
         asym_el_yaw = (self.filtered_action[16] + self.filtered_action[17]) ** 2
         asym_el_pitch = (self.filtered_action[18] - self.filtered_action[19]) ** 2
-        c_arm_asym = 0.030 * float(asym_sho_pitch + asym_sho_roll + asym_el_yaw + asym_el_pitch)
+        c_arm_asym = 0.020 * float(asym_sho_pitch + asym_sho_roll + asym_el_yaw + asym_el_pitch)
 
         reward = float(
-            r_height + r_upright + r_feet + r_tuck + r_standing
-            - c_side_roll - c_effort - c_smoothness - c_arm_asym
+            r_height + r_upright + r_feet + r_standing
+            - c_side_roll - c_effort - c_smoothness - c_jerk - c_arm_asym
         )
-        self.prev_action = np.copy(action)
 
-        # Early success termination: if standing steadily for 20 steps (0.40 s)
-        is_success = bool(self.standing_counter >= 20)
+        # Update action history buffers
+        self.prev_prev_action = np.copy(self.prev_action)
+        self.prev_action = np.copy(self.filtered_action)
+
+        # Early success termination: if standing steadily for 25 steps (0.50 s)
+        is_success = bool(self.standing_counter >= 25)
         if is_success:
-            reward += 15.0
+            reward += 20.0
 
-        # Fall termination: in crouch mode, terminate immediately if the robot falls
+        # Fall termination: terminate if rolled onto sides or fallen after extension phase
         is_fall = bool(
-            self.initial_fall_mode == "crouch"
-            and self.step_count > 10
-            and (abs_roll > math.radians(35.0) or abs(pitch) > math.radians(40.0) or z_torso < 0.12)
+            self.step_count > 25
+            and (abs_roll > math.radians(45.0) or (sim_time > 2.5 and z_torso < 0.10))
         )
         if is_fall:
             reward -= 5.0
@@ -383,6 +372,7 @@ class AiNexStandupEnv(gym.Env):
             "standing_counter": self.standing_counter,
             "reward_height": float(r_height),
             "reward_upright": float(r_upright),
+            "cost_jerk": float(c_jerk),
             "cost_arm_asym": float(c_arm_asym),
         }
         return obs, reward, terminated, truncated, info

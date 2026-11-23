@@ -74,9 +74,9 @@ def evaluate_mode(
             if info.get("is_success", False):
                 success = True
 
-        z_final = float(raw_env.data.qpos[2])
-        pitch_final = info.get("pitch_deg", 0.0)
-        roll_final = info.get("roll_deg", 0.0)
+        z_final = float(info.get("torso_height", raw_env.data.qpos[2]))
+        pitch_final = float(info.get("pitch_deg", 0.0))
+        roll_final = float(info.get("roll_deg", 0.0))
         t_sec = steps * raw_env.control_dt
 
         returns.append(total_ret)
