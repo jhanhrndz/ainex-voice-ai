@@ -137,3 +137,19 @@ def test_fall_termination_trigger(env: AiNexBipedalEnv):
 
     assert terminated is True, "Environment must terminate immediately on fall tilt (>30 deg)"
     assert reward < 0.0, "Terminal fall penalty must be applied"
+
+
+def test_zero_self_collision_during_nominal_locomotion(env: AiNexBipedalEnv):
+    """Verify that nominal walking produces zero arm-leg and zero self-collisions."""
+    env.reset(seed=42)
+    zero_action = np.zeros(12, dtype=np.float32)
+
+    total_self_collisions = 0
+    for step_idx in range(100):
+        obs, reward, terminated, truncated, info = env.step(zero_action)
+        assert info["self_collision"] == 0.0, f"Unexpected self-collision at step {step_idx}"
+        assert info["collision_count"] == 0
+        assert not terminated
+        total_self_collisions += info["collision_count"]
+
+    assert total_self_collisions == 0, "Nominal walking trajectory must have zero self-collisions"

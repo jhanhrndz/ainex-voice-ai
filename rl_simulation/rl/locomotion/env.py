@@ -86,16 +86,16 @@ class AiNexBipedalEnv(gym.Env):
         self.walk_ready_pulses = self.adapter.get_pose_pulses("walk_ready")
         self.gait_manager = SimulatedGaitManager(adapter=self.adapter, base_pose="walk_ready")
 
-        # Canonical forward-flexed arm pulses (elbows bent forward ~65°, X ~ +5.5 cm)
+        # Canonical collision-free natural arm pulses (arms clear of thighs by > 3.3 cm)
         self.natural_arm_base_pulses: Dict[int, int] = {
-            13: 800,  # l_sho_pitch
-            14: 200,  # r_sho_pitch
-            15: 780,  # l_sho_roll
-            16: 220,  # r_sho_roll
-            17: 720,  # l_el_pitch (elbow flexed forward)
-            18: 280,  # r_el_pitch (elbow flexed forward)
-            19: 150,  # l_el_yaw
-            20: 850,  # r_el_yaw
+            13: 840,  # l_sho_pitch
+            14: 160,  # r_sho_pitch
+            15: 790,  # l_sho_roll (lateral abduction clear of hip/thigh)
+            16: 210,  # r_sho_roll (lateral abduction clear of hip/thigh)
+            17: 570,  # l_el_pitch (natural slight elbow flexion ~20 deg)
+            18: 430,  # r_el_pitch (natural slight elbow flexion ~20 deg)
+            19: 300,  # l_el_yaw (sagittal forearm alignment)
+            20: 700,  # r_el_yaw (sagittal forearm alignment)
             21: 500,  # l_gripper
             22: 500,  # r_gripper
             23: 500,  # head_pan
@@ -163,6 +163,23 @@ class AiNexBipedalEnv(gym.Env):
         # 3. Base Reference Properties for Domain Randomization
         self.base_link_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
         self.floor_geom_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "floor")
+
+        # Collision geom tracking for self-collision avoidance
+        self.arm_geom_ids = set()
+        for name in ["r_upper_arm_col", "r_forearm_col", "r_hand_col", "l_upper_arm_col", "l_forearm_col", "l_hand_col"]:
+            gid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, name)
+            if gid != -1:
+                self.arm_geom_ids.add(gid)
+
+        self.leg_geom_ids = set()
+        for name in ["r_thigh_col", "r_shin_col", "r_foot_col", "l_thigh_col", "l_shin_col", "l_foot_col"]:
+            gid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, name)
+            if gid != -1:
+                self.leg_geom_ids.add(gid)
+
+        self.left_leg_geom_ids = {mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, n) for n in ["l_thigh_col", "l_shin_col", "l_foot_col"] if mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, n) != -1}
+        self.right_leg_geom_ids = {mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, n) for n in ["r_thigh_col", "r_shin_col", "r_foot_col"] if mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, n) != -1}
+        self.torso_head_geom_ids = {mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, n) for n in ["body_col", "head_col"] if mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, n) != -1}
 
         self._base_torso_mass = float(self.model.body_mass[self.base_link_id])
         self._base_torso_ipos = np.copy(self.model.body_ipos[self.base_link_id])
@@ -288,18 +305,18 @@ class AiNexBipedalEnv(gym.Env):
         nominal_pulses = self.gait_manager.step(self.control_dt)
         phi = self.gait_manager._phase
 
-        # 4. Natural Arm Swing with Forward-Bent Elbows (Anti-Phase with Leg Stride)
-        # Cancels vertical body yaw torque and maintains forward balance
-        arm_swing = 60.0 * math.sin(phi)
+        # 4. Natural Arm Swing with Lateral Clearance (Anti-Phase with Leg Stride)
+        # Cancels vertical body yaw torque with guaranteed >3.3 cm lateral clearance from thighs
+        arm_swing = 45.0 * math.sin(phi)
         arm_pulses = {
-            13: self.natural_arm_base_pulses[13] - arm_swing,  # Left shoulder pitch
-            14: self.natural_arm_base_pulses[14] - arm_swing,  # Right shoulder pitch
-            15: self.natural_arm_base_pulses[15],              # Left shoulder roll
-            16: self.natural_arm_base_pulses[16],              # Right shoulder roll
-            17: self.natural_arm_base_pulses[17],              # Left elbow bent forward
-            18: self.natural_arm_base_pulses[18],              # Right elbow bent forward
-            19: self.natural_arm_base_pulses[19],              # Left forearm alignment
-            20: self.natural_arm_base_pulses[20],              # Right forearm alignment
+            13: int(self.natural_arm_base_pulses[13] - arm_swing),  # Left shoulder pitch
+            14: int(self.natural_arm_base_pulses[14] - arm_swing),  # Right shoulder pitch
+            15: self.natural_arm_base_pulses[15],                   # Left shoulder roll
+            16: self.natural_arm_base_pulses[16],                   # Right shoulder roll
+            17: self.natural_arm_base_pulses[17],                   # Left elbow pitch
+            18: self.natural_arm_base_pulses[18],                   # Right elbow pitch
+            19: self.natural_arm_base_pulses[19],                   # Left forearm yaw
+            20: self.natural_arm_base_pulses[20],                   # Right forearm yaw
             21: 500, 22: 500, 23: 500, 24: 500,
         }
         self.adapter.apply_pulses_to_mujoco(self.model, self.data, arm_pulses, set_qpos=False, set_ctrl=True)
@@ -354,23 +371,30 @@ class AiNexBipedalEnv(gym.Env):
         # G. Smoothness Cost
         c_suavidad = float(0.08 * np.sum((action - self.prev_action) ** 2))
 
-        reward = float(r_progreso + r_postura + r_supervivencia - c_lateral - c_roll - c_jitter - c_esfuerzo - c_suavidad)
+        # H. Physical Self-Collision Penalty (Arm-Leg, Cross-Leg, Arm-Torso)
+        has_self_collision, n_self_col = self._check_self_collisions()
+        c_collision = 5.0 if has_self_collision else 0.0
 
-        # 8. Fall Termination Detection (Strict Roll < 18 deg)
+        reward = float(r_progreso + r_postura + r_supervivencia - c_lateral - c_roll - c_jitter - c_esfuerzo - c_suavidad - c_collision)
+
+        # 8. Fall Termination Detection (Strict Roll < 18 deg or Physical Self-Collision)
         has_fallen = bool(
             z_torso < 0.165
             or abs(pitch_diff) > math.radians(24.0)
             or abs(roll) > math.radians(18.0)
+            or has_self_collision
         )
 
         terminated = has_fallen
         if has_fallen:
-            reward -= 3.0
+            reward -= 5.0
 
         truncated = bool(self.step_count >= self.max_episode_steps)
 
         info = {
             "robot_x": float(self.data.qpos[0]),
+            "self_collision": 1.0 if has_self_collision else 0.0,
+            "collision_count": int(n_self_col),
             "reward_progreso": float(r_progreso),
             "reward_postura": float(r_postura),
             "reward_supervivencia": float(r_supervivencia),
@@ -386,6 +410,33 @@ class AiNexBipedalEnv(gym.Env):
 
         self.prev_action = np.copy(action)
         return obs, reward, terminated, truncated, info
+
+    def _check_self_collisions(self) -> Tuple[bool, int]:
+        """
+        Detects physical self-collisions across limbs:
+        - Arm vs Leg (prevents arms clipping or striking thighs/shins)
+        - Left Leg vs Right Leg (prevents knees knocking or feet tripping)
+        - Arm vs Torso/Head
+        Returns (has_collision, collision_count).
+        """
+        collision_count = 0
+        for i in range(self.data.ncon):
+            con = self.data.contact[i]
+            g1, g2 = con.geom1, con.geom2
+            if g1 == self.floor_geom_id or g2 == self.floor_geom_id:
+                continue
+
+            is_arm_leg = (g1 in self.arm_geom_ids and g2 in self.leg_geom_ids) or \
+                         (g2 in self.arm_geom_ids and g1 in self.leg_geom_ids)
+            is_cross_leg = (g1 in self.left_leg_geom_ids and g2 in self.right_leg_geom_ids) or \
+                           (g2 in self.left_leg_geom_ids and g1 in self.right_leg_geom_ids)
+            is_arm_torso = (g1 in self.arm_geom_ids and g2 in self.torso_head_geom_ids) or \
+                           (g2 in self.arm_geom_ids and g1 in self.torso_head_geom_ids)
+
+            if is_arm_leg or is_cross_leg or is_arm_torso:
+                collision_count += 1
+
+        return (collision_count > 0), collision_count
 
     def _get_obs(self) -> np.ndarray:
         """Computes the 47-dimensional normalized observation vector."""

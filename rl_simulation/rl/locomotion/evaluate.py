@@ -83,6 +83,7 @@ def evaluate(
     avg_speeds: List[float] = []
     max_abs_rolls: List[float] = []
     max_abs_pitch_diffs: List[float] = []
+    ep_self_collisions: List[int] = []
     falls: int = 0
 
     underlying_env: AiNexBipedalEnv = vec_env.envs[0].unwrapped  # type: ignore
@@ -96,7 +97,7 @@ def evaluate(
 
         ep_rolls: List[float] = []
         ep_pitches: List[float] = []
-
+        ep_collisions = 0
         last_x = x_start
 
         while not done:
@@ -108,6 +109,9 @@ def evaluate(
 
             total_ret += float(reward[0])
             steps += 1
+
+            if int(info.get("collision_count", 0)) > 0:
+                ep_collisions += int(info["collision_count"])
 
             ep_rolls.append(abs(float(info.get("roll_deg", 0.0))))
             ep_pitches.append(abs(float(info.get("pitch_diff_deg", 0.0))))
@@ -126,11 +130,12 @@ def evaluate(
         ep_lengths.append(steps)
         forward_dists.append(dist)
         avg_speeds.append(speed)
+        ep_self_collisions.append(ep_collisions)
         max_abs_rolls.append(max(ep_rolls) if ep_rolls else 0.0)
         max_abs_pitch_diffs.append(max(ep_pitches) if ep_pitches else 0.0)
 
         status_str = "FALL" if fell else "COMPLETE"
-        print(f"  Ep {ep:02d}: Dist={dist:+.3f}m | Speed={speed:.3f}m/s | Steps={steps:3d} ({duration:.1f}s) | Status={status_str} | Ret={total_ret:+.1f}")
+        print(f"  Ep {ep:02d}: Dist={dist:+.3f}m | Speed={speed:.3f}m/s | Steps={steps:3d} ({duration:.1f}s) | Status={status_str} | Collisions={ep_collisions} | Ret={total_ret:+.1f}")
 
     results = {
         "mean_return": float(np.mean(ep_returns)),
@@ -139,6 +144,7 @@ def evaluate(
         "mean_speed_mps": float(np.mean(avg_speeds)),
         "mean_duration_s": float(np.mean(ep_lengths)) * underlying_env.control_dt,
         "fall_rate_pct": float(falls / n_episodes * 100.0),
+        "total_self_collisions": int(np.sum(ep_self_collisions)),
         "mean_max_roll_deg": float(np.mean(max_abs_rolls)),
         "mean_max_pitch_diff_deg": float(np.mean(max_abs_pitch_diffs)),
     }
@@ -151,6 +157,7 @@ def evaluate(
     print(f"Mean Forward Speed:       {results['mean_speed_mps']:.3f} m/s")
     print(f"Mean Duration:            {results['mean_duration_s']:.2f} s / 10.0 s")
     print(f"Fall Rate:                {results['fall_rate_pct']:.1f}% ({falls}/{n_episodes})")
+    print(f"Total Self-Collisions:    {results['total_self_collisions']} (across {n_episodes} episodes)")
     print(f"Mean Max Torso Roll:      {results['mean_max_roll_deg']:.2f} deg")
     print(f"Mean Max Torso Pitch Err: {results['mean_max_pitch_diff_deg']:.2f} deg")
     print("=" * 70)
