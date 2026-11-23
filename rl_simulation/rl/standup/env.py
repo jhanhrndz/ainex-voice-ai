@@ -39,7 +39,7 @@ class AiNexStandupEnv(gym.Env):
         self,
         scene_xml_path: Optional[str] = None,
         max_episode_steps: int = 300,  # 6.0 seconds @ 50 Hz
-        initial_fall_mode: str = "random",  # "prone", "supine", "random"
+        initial_fall_mode: str = "prone",  # "prone", "supine", "random" (Prone first in curriculum)
         render_mode: Optional[str] = None,
     ) -> None:
         super().__init__()
@@ -279,36 +279,52 @@ class AiNexStandupEnv(gym.Env):
         z_torso = float(self.data.qpos[2])
         roll, pitch = float(obs[0]), float(obs[1])
 
-        # 5. Multicriteria Standup Reward Shaping
-        # A. Progressive height elevation (base raising from 0.08 to 0.207 m)
+        # 5. Anti-Cheat Multicriteria Standup Reward Shaping
         height_progress = max(0.0, (z_torso - 0.08) / (self.target_standing_height - 0.08))
-        r_height = 4.0 * min(height_progress, 1.25)
-
-        # B. Upright vertical orientation reward (pitch -> 0, roll -> 0)
-        upright_factor = max(0.0, math.cos(pitch)) * max(0.0, math.cos(roll))
-        r_upright = 3.0 * (upright_factor ** 2) if z_torso > 0.15 else 0.5 * upright_factor
-
-        # C. Foot ground support reward
         l_touch = float(obs[-2])
         r_touch = float(obs[-1])
-        r_feet = 1.0 * (l_touch + r_touch) if z_torso > 0.16 else 0.0
+        feet_touch_factor = (l_touch + r_touch) / 2.0
 
-        # D. Standing stability & success
+        # A. Side-roll / back-lying penalty (prevents reward hacking by lying sideways)
+        abs_roll = abs(roll)
+        c_side_roll = 3.0 * (abs_roll - math.radians(25.0)) if abs_roll > math.radians(25.0) else 0.0
+
+        # B. Progressive height elevation (Anti-cheat: requires foot contact if elevated)
+        if abs_roll > math.radians(45.0):
+            r_height = 0.0  # Zero height reward if lying sideways or on back
+        elif z_torso > 0.13:
+            r_height = 4.0 * min(height_progress, 1.25) * (0.2 + 0.8 * feet_touch_factor)
+        else:
+            r_height = 2.0 * min(height_progress, 1.0)
+
+        # C. Upright vertical orientation reward (pitch -> 0, roll -> 0)
+        upright_factor = max(0.0, math.cos(pitch)) * max(0.0, math.cos(roll))
+        r_upright = 3.0 * (upright_factor ** 2) if (z_torso > 0.14 and abs_roll < math.radians(30.0)) else 0.5 * upright_factor
+
+        # D. Foot ground support reward (proportional to elevation)
+        r_feet = 2.0 * feet_touch_factor * min(height_progress, 1.0)
+
+        # E. Knee tuck / crouch progression (encourages legs tucking under elevated torso)
+        knee_flex = (abs(float(self.data.qpos[self.active_qpos_indices[4]])) + abs(float(self.data.qpos[self.active_qpos_indices[5]]))) / 2.0
+        r_tuck = 1.5 * min(knee_flex / 1.5, 1.0) if (z_torso > 0.10 and abs_roll < math.radians(30.0)) else 0.0
+
+        # F. Standing stability & success (strict criteria: BOTH feet planted, vertical upright)
         is_standing = bool(
             z_torso >= 0.190
-            and abs(pitch) < math.radians(14.0)
-            and abs(roll) < math.radians(14.0)
-            and (l_touch > 0.5 or r_touch > 0.5)
+            and abs(pitch) < math.radians(12.0)
+            and abs_roll < math.radians(12.0)
+            and l_touch > 0.5
+            and r_touch > 0.5
         )
 
         if is_standing:
             self.standing_counter += 1
-            r_standing = 3.0 + 0.1 * min(self.standing_counter, 50)
+            r_standing = 6.0 + 0.2 * min(self.standing_counter, 50)
         else:
             self.standing_counter = max(0, self.standing_counter - 1)
             r_standing = 0.0
 
-        # E. Effort, smoothness, and arm symmetry costs
+        # G. Effort, smoothness, and arm symmetry costs
         c_effort = 0.003 * float(np.sum(action ** 2))
         c_smoothness = 0.010 * float(np.sum((action - self.prev_action) ** 2))
 
@@ -318,9 +334,12 @@ class AiNexStandupEnv(gym.Env):
         asym_sho_roll = (self.filtered_action[14] + self.filtered_action[15]) ** 2
         asym_el_yaw = (self.filtered_action[16] + self.filtered_action[17]) ** 2
         asym_el_pitch = (self.filtered_action[18] - self.filtered_action[19]) ** 2
-        c_arm_asym = 0.040 * float(asym_sho_pitch + asym_sho_roll + asym_el_yaw + asym_el_pitch)
+        c_arm_asym = 0.030 * float(asym_sho_pitch + asym_sho_roll + asym_el_yaw + asym_el_pitch)
 
-        reward = float(r_height + r_upright + r_feet + r_standing - c_effort - c_smoothness - c_arm_asym)
+        reward = float(
+            r_height + r_upright + r_feet + r_tuck + r_standing
+            - c_side_roll - c_effort - c_smoothness - c_arm_asym
+        )
         self.prev_action = np.copy(action)
 
         # Early success termination: if standing steadily for 25 steps (0.50 s)
