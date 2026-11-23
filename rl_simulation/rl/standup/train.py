@@ -15,6 +15,7 @@ from pathlib import Path
 
 import torch
 from stable_baselines3 import PPO
+from stable_baselines3.common.callbacks import CheckpointCallback
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize, VecMonitor
 
 RL_DIR = Path(__file__).resolve().parent.parent.parent
@@ -99,11 +100,17 @@ def main() -> None:
     )
 
     telem_cb = AiNexTelemetryCallback(verbose=0)
+    chk_cb = CheckpointCallback(
+        save_freq=max(1000, 50000 // n_envs),
+        save_path=str(chk_dir),
+        name_prefix="standup_ckpt",
+        save_vecnormalize=True,
+    )
 
     try:
         model.learn(
             total_timesteps=args.timesteps,
-            callback=[telem_cb],
+            callback=[telem_cb, chk_cb],
             tb_log_name=f"standup_{args.fall_mode}",
             reset_num_timesteps=True,
         )
