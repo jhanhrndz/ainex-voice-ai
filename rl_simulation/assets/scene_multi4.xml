@@ -1,0 +1,652 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mujoco model="ainex_multi4_visual">
+  <compiler angle="radian" meshdir="." autolimits="true" />
+  <option timestep="0.002" iterations="50" solver="Newton" tolerance="1e-10" integrator="implicitfast">
+    <flag warmstart="enable" />
+  </option>
+  <visual>
+    <global offwidth="1280" offheight="720" />
+    <headlight ambient="0.48 0.48 0.50" diffuse="0.80 0.80 0.82" specular="0.45 0.45 0.45" />
+    <rgba haze="0.15 0.18 0.22 1" />
+  </visual>
+  <default>
+    <joint limited="true" range="-2.0944 2.0944" />
+    <geom condim="3" friction="0.9 0.02 0.001" solref="0.004 1.0" solimp="0.95 0.99 0.001" />
+    <default class="visual">
+      <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.18 0.20 0.24 1" />
+    </default>
+    <default class="visual_accent">
+      <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.06 0.06 0.07 1" />
+    </default>
+    <default class="collision">
+      <geom contype="1" conaffinity="1" group="3" rgba="0.9 0.4 0.1 0.35" />
+    </default>
+    <default class="foot_collision">
+      <geom type="box" contype="1" conaffinity="1" group="3" friction="1.1 0.03 0.002" solref="0.003 1.0" solimp="0.95 0.99 0.001" rgba="0.2 0.8 0.3 0.45" />
+    </default>
+    <default class="hx35h">
+      <joint armature="0.0045" damping="1.1" frictionloss="0.04" actuatorfrcrange="-3.43 3.43" />
+      <position kp="32.0" ctrlrange="-2.0944 2.0944" forcerange="-3.43 3.43" />
+    </default>
+    <default class="hx35hm">
+      <joint armature="0.0045" damping="1.2" frictionloss="0.03" actuatorfrcrange="-3.43 3.43" />
+      <position kp="35.0" ctrlrange="-2.0944 2.0944" forcerange="-3.43 3.43" />
+    </default>
+    <default class="hx12h">
+      <joint armature="0.0015" damping="0.45" frictionloss="0.02" actuatorfrcrange="-1.18 1.18" />
+      <position kp="12.0" ctrlrange="-2.0944 2.0944" forcerange="-1.18 1.18" />
+    </default>
+  </default>
+  <asset>
+    <mesh name="body_link" file="meshes/body_link.STL" />
+    <mesh name="r_hip_yaw_link" file="meshes/r_hip_yaw_link.STL" />
+    <mesh name="r_hip_roll_link" file="meshes/r_hip_roll_link.STL" />
+    <mesh name="r_hip_pitch_link" file="meshes/r_hip_pitch_link.STL" />
+    <mesh name="r_knee_link" file="meshes/r_knee_link.STL" />
+    <mesh name="r_ank_pitch_link" file="meshes/r_ank_pitch_link.STL" />
+    <mesh name="r_ank_roll_link" file="meshes/r_ank_roll_link.STL" />
+    <mesh name="l_hip_yaw_link" file="meshes/l_hip_yaw_link.STL" />
+    <mesh name="l_hip_roll_link" file="meshes/l_hip_roll_link.STL" />
+    <mesh name="l_hip_pitch_link" file="meshes/l_hip_pitch_link.STL" />
+    <mesh name="l_knee_link" file="meshes/l_knee_link.STL" />
+    <mesh name="l_ank_pitch_link" file="meshes/l_ank_pitch_link.STL" />
+    <mesh name="l_ank_roll_link" file="meshes/l_ank_roll_link.STL" />
+    <mesh name="head_pan_link" file="meshes/head_pan_link.STL" />
+    <mesh name="head_tilt_link" file="meshes/head_tilt_link.STL" />
+    <mesh name="r_sho_pitch_link" file="meshes/r_sho_pitch_link.STL" />
+    <mesh name="r_sho_roll_link" file="meshes/r_sho_roll_link.STL" />
+    <mesh name="r_el_pitch_link" file="meshes/r_el_pitch_link.STL" />
+    <mesh name="r_el_yaw_link" file="meshes/r_el_yaw_link.STL" />
+    <mesh name="r_gripper_link" file="meshes/r_gripper_link.STL" />
+    <mesh name="l_sho_pitch_link" file="meshes/l_sho_pitch_link.STL" />
+    <mesh name="l_sho_roll_link" file="meshes/l_sho_roll_link.STL" />
+    <mesh name="l_el_pitch_link" file="meshes/l_el_pitch_link.STL" />
+    <mesh name="l_el_yaw_link" file="meshes/l_el_yaw_link.STL" />
+    <mesh name="l_gripper_link" file="meshes/l_gripper_link.STL" />
+    <texture type="skybox" builtin="gradient" rgb1="0.22 0.28 0.36" rgb2="0.06 0.08 0.12" width="512" height="3072" />
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.18 0.21 0.26" rgb2="0.13 0.15 0.19" markrgb="0.32 0.36 0.42" width="300" height="300" />
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0.12" />
+  </asset>
+  <statistic center="0 0 0.15" extent="2.2" />
+  <worldbody>
+    <light pos="0 0 3.0" dir="0 0 -1" directional="true" castshadow="true" diffuse="0.85 0.85 0.85" />
+    <light pos="1.5 -1.5 2.5" dir="-0.5 0.5 -1.0" directional="true" castshadow="false" diffuse="0.4 0.4 0.45" />
+    <geom name="floor" size="3.5 3.5 0.05" type="plane" material="groundplane" condim="3" friction="1.0 0.02 0.001" />
+    <body name="r0_base_link" pos="-0.45 -0.45 0.22">
+      <freejoint name="r0_root" />
+      <inertial pos="0.00394313682998006 -7.92910841109997e-05 0.0504544952747596" mass="0.743" fullinertia="0.00121619 0.00104402 0.00108564 0.00000248 -0.00005348 -0.00000200" />
+      <geom name="r0_body_visual" class="visual_accent" mesh="body_link" />
+      <geom name="r0_body_col" class="collision" type="box" pos="-0.022 0 0.051" size="0.045 0.048 0.056" />
+      <site name="r0_imu_site" pos="-0.0459898 -0.0101 0.0702999" quat="0.5 0.5 -0.5 -0.5" size="0.005" rgba="1 0 0 1" />
+      <site name="r0_camera_site" pos="0.043014 0 0.152356" size="0.005" rgba="0 0.8 1 1" />
+      <body name="r0_r_hip_yaw_link" pos="0 -0.029 0">
+        <inertial pos="-3.08089e-05 0.00125727 -0.00137107" quat="0.685451 0.035864 -0.0116524 0.727142" mass="0.032" diaginertia="2.27792e-05 1.75538e-05 8.97703e-06" />
+        <joint name="r0_r_hip_yaw" class="hx35hm" axis="0 0 -1" />
+        <geom class="visual" mesh="r_hip_yaw_link" />
+        <body name="r0_r_hip_roll_link" pos="-0.01955 0 -0.0255">
+          <inertial pos="0.0013624 -0.000566876 -0.0134187" quat="0.498207 0.491474 0.501276 0.508887" mass="0.12" diaginertia="7.31184e-05 6.05065e-05 2.91551e-05" />
+          <joint name="r0_r_hip_roll" class="hx35h" axis="-1 0 0" />
+          <geom class="visual" mesh="r_hip_roll_link" />
+          <body name="r0_r_hip_pitch_link" pos="0.0190366 -0.02 0">
+            <inertial pos="0.0135944 0.0193812 -0.0727054" quat="0.738938 0.0427036 0.0407745 0.671181" mass="0.1065" diaginertia="0.000112942 0.000111046 4.06518e-05" />
+            <joint name="r0_r_hip_pitch" class="hx35h" axis="0 -1 0" />
+            <geom class="visual_accent" mesh="r_hip_pitch_link" />
+            <geom name="r0_r_thigh_col" class="collision" type="capsule" fromto="0 0.02 -0.015 0 0.02 -0.080" size="0.020" />
+            <body name="r0_r_knee_link" pos="-0.000372039 5e-05 -0.0968862">
+              <inertial pos="0.00334266 0.0196474 -0.0425049" quat="0.999535 -0.000104839 -0.0304235 0.0019934" mass="0.045" diaginertia="6.75039e-05 5.49998e-05 2.05563e-05" />
+              <joint name="r0_r_knee" class="hx35h" range="-3.1835 1.0053" axis="0 -1 0" />
+              <geom class="visual_accent" mesh="r_knee_link" />
+              <geom name="r0_r_shin_col" class="collision" type="capsule" fromto="0 0.02 -0.015 0 0.02 -0.075" size="0.019" />
+              <body name="r0_r_ank_pitch_link" pos="0.00103699 0 -0.0890766">
+                <inertial pos="-0.017544 0.0195632 0.0134182" quat="0.489309 0.496862 0.510389 0.503197" mass="0.12" diaginertia="7.36835e-05 6.10769e-05 2.91596e-05" />
+                <joint name="r0_r_ank_pitch" class="hx35h" axis="0 1 0" />
+                <geom class="visual" mesh="r_ank_pitch_link" />
+                <body name="r0_r_ank_roll_link" pos="-0.0190366 0.02 0">
+                  <inertial pos="0.0285085 -0.0128729 -0.017671" quat="0.0257514 0.696659 0.0389182 0.715883" mass="0.0675" diaginertia="0.000126012 9.21991e-05 4.20891e-05" />
+                  <joint name="r0_r_ank_roll" class="hx35h" axis="1 0 0" />
+                  <geom class="visual_accent" mesh="r_ank_roll_link" />
+                  <geom name="r0_r_foot_col" class="foot_collision" pos="0.02965 -0.0140 -0.0191" size="0.06745 0.0380 0.004" />
+                  <site name="r0_r_foot_site" pos="0.02965 -0.0140 -0.0211" size="0.068 0.039 0.003" type="box" rgba="0 1 0 0.2" />
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="r0_l_hip_yaw_link" pos="0 0.029 0">
+        <inertial pos="-3.11406e-05 -0.00125722 -0.0013713" quat="0.727661 -0.0116933 0.0358264 0.684901" mass="0.032" diaginertia="2.27801e-05 1.75528e-05 8.97707e-06" />
+        <joint name="r0_l_hip_yaw" class="hx35hm" axis="0 0 -1" />
+        <geom class="visual" mesh="l_hip_yaw_link" />
+        <body name="r0_l_hip_roll_link" pos="-0.01955 0 -0.0255">
+          <inertial pos="0.00136239 0.000566861 -0.0134187" quat="0.508887 0.501276 0.491474 0.498207" mass="0.12" diaginertia="7.31184e-05 6.05065e-05 2.91551e-05" />
+          <joint name="r0_l_hip_roll" class="hx35h" axis="-1 0 0" />
+          <geom class="visual" mesh="l_hip_roll_link" />
+          <body name="r0_l_hip_pitch_link" pos="0.019037 0.02 0">
+            <inertial pos="0.0135944 -0.0193812 -0.0727051" quat="0.671181 0.0407745 0.0427036 0.738938" mass="0.1065" diaginertia="0.000112942 0.000111046 4.06518e-05" />
+            <joint name="r0_l_hip_pitch" class="hx35h" axis="0 1 0" />
+            <geom class="visual_accent" mesh="l_hip_pitch_link" />
+            <geom name="r0_l_thigh_col" class="collision" type="capsule" fromto="0 -0.02 -0.015 0 -0.02 -0.080" size="0.020" />
+            <body name="r0_l_knee_link" pos="-0.00037204 -5e-05 -0.096886">
+              <inertial pos="0.00334256 -0.0196465 -0.0425053" quat="0.999536 8.38714e-05 -0.0304235 -0.00159474" mass="0.045" diaginertia="6.75038e-05 5.49999e-05 2.05563e-05" />
+              <joint name="r0_l_knee" class="hx35h" range="-1.0053 3.1835" axis="0 1 0" />
+              <geom class="visual_accent" mesh="l_knee_link" />
+              <geom name="r0_l_shin_col" class="collision" type="capsule" fromto="0 -0.02 -0.015 0 -0.02 -0.075" size="0.019" />
+              <body name="r0_l_ank_pitch_link" pos="0.001037 0 -0.089077">
+                <inertial pos="-0.017544 -0.0195632 0.0134182" quat="0.503197 0.510389 0.496862 0.489309" mass="0.12" diaginertia="7.36835e-05 6.10769e-05 2.91596e-05" />
+                <joint name="r0_l_ank_pitch" class="hx35h" axis="0 -1 0" />
+                <geom class="visual" mesh="l_ank_pitch_link" />
+                <body name="r0_l_ank_roll_link" pos="-0.019037 -0.02 0">
+                  <inertial pos="0.028508 0.012873 -0.017671" quat="-0.0257514 0.696659 -0.0389182 0.715883" mass="0.0675" diaginertia="0.000126012 9.21991e-05 4.20891e-05" />
+                  <joint name="r0_l_ank_roll" class="hx35h" axis="1 0 0" />
+                  <geom class="visual_accent" mesh="l_ank_roll_link" />
+                  <geom name="r0_l_foot_col" class="foot_collision" pos="0.02965 0.0140 -0.0191" size="0.06745 0.0380 0.004" />
+                  <site name="r0_l_foot_site" pos="0.02965 0.0140 -0.0211" size="0.068 0.039 0.003" type="box" rgba="0 1 0 0.2" />
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="r0_head_pan_link" pos="-0.00410029 0 0.1078">
+        <inertial pos="0.00549414 0.000156599 0.0141339" quat="0.693159 0.693116 0.139862 -0.139857" mass="0.00767349" diaginertia="2.17841e-06 1.77447e-06 9.86663e-07" />
+        <joint name="r0_head_pan" class="hx12h" axis="0 0 -1" />
+        <geom class="visual" mesh="head_pan_link" />
+        <body name="r0_head_tilt_link" pos="0.00904595 -0.0185734 0.0281579">
+          <inertial pos="0.0113381 0.0189173 0.0221227" quat="0.00744474 0.879474 -0.0114416 0.475751" mass="0.0262249" diaginertia="7.42721e-06 6.32366e-06 5.6713e-06" />
+          <joint name="r0_head_tilt" class="hx12h" axis="0 -1 0" />
+          <geom class="visual_accent" mesh="head_tilt_link" />
+          <geom name="r0_head_col" class="collision" type="sphere" pos="0.010 0.0185 0.022" size="0.028" />
+          <camera name="r0_head_cam" pos="0.038068 0.018573 0.016398" xyaxes="0 -1 0 0 0 1" fovy="60" />
+        </body>
+      </body>
+      <body name="r0_r_sho_pitch_link" pos="-5.46274e-05 -0.052491 0.087448">
+        <inertial pos="0.000375793 -0.0113307 2.09986e-06" quat="-0.00954592 0.707042 0.00954592 0.707042" mass="0.0128" diaginertia="5.03e-06 3.90135e-06 2.04865e-06" />
+        <joint name="r0_r_sho_pitch" class="hx12h" range="-0.5236 3.6652" axis="0 -1 0" />
+        <geom class="visual" mesh="r_sho_pitch_link" />
+        <body name="r0_r_sho_roll_link" pos="0.0200035 -0.021506 0">
+          <inertial pos="-0.0205038 -0.0278388 -6.10732e-05" quat="0.428351 0.520926 -0.479863 0.561145" mass="0.121" diaginertia="7.5398e-05 7.4522e-05 2.37399e-05" />
+          <joint name="r0_r_sho_roll" class="hx12h" axis="1 0 0" />
+          <geom class="visual_accent" mesh="r_sho_roll_link" />
+          <geom name="r0_r_upper_arm_col" class="collision" type="capsule" fromto="-0.020 -0.015 0 -0.020 -0.060 0" size="0.016" />
+          <body name="r0_r_el_pitch_link" pos="-0.0200035 -0.0741099 0">
+            <inertial pos="-0.00697553 -0.0128964 0.000205171" quat="0.20604 0.650509 -0.249985 0.686945" mass="0.045" diaginertia="1.05425e-05 8.79567e-06 7.46187e-06" />
+            <joint name="r0_r_el_pitch" class="hx12h" axis="0 -1 0" />
+            <geom class="visual" mesh="r_el_pitch_link" />
+            <body name="r0_r_el_yaw_link" pos="0.000397813 -0.0170183 0.0190702">
+              <inertial pos="-0.000228559 -0.0572724 -0.0138716" quat="0.66352 0.747563 0.0231725 -0.0188373" mass="0.102" diaginertia="0.000143205 0.000142106 2.94195e-05" />
+              <joint name="r0_r_el_yaw" class="hx12h" axis="0 0 1" />
+              <geom class="visual_accent" mesh="r_el_yaw_link" />
+              <geom name="r0_r_forearm_col" class="collision" type="capsule" fromto="0 -0.015 -0.019 0 -0.075 -0.019" size="0.016" />
+              <body name="r0_r_gripper_link" pos="0.0198902 -0.0892356 -0.0190702">
+                <inertial pos="-0.0193851 -0.00931115 -0.00543048" quat="0.159151 0.685412 0.178235 0.687832" mass="0.0135" diaginertia="6.51914e-06 3.96161e-06 3.27925e-06" />
+                <joint name="r0_r_gripper" class="hx12h" axis="1 0 0" />
+                <geom class="visual" mesh="r_gripper_link" />
+                <geom name="r0_r_hand_col" class="collision" type="sphere" pos="-0.019 -0.015 -0.005" size="0.014" />
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="r0_l_sho_pitch_link" pos="-5.4627e-05 0.052491 0.087448">
+        <inertial pos="0.000375774 0.0113303 1.96337e-06" quat="0.00954592 0.707042 -0.00954592 0.707042" mass="0.0128" diaginertia="5.03e-06 3.90135e-06 2.04865e-06" />
+        <joint name="r0_l_sho_pitch" class="hx12h" range="-0.5236 3.6652" axis="0 -1 0" />
+        <geom class="visual" mesh="l_sho_pitch_link" />
+        <body name="r0_l_sho_roll_link" pos="0.020003 0.021507 0">
+          <inertial pos="-0.020504 0.027838 -6.0431e-05" quat="0.520926 0.428351 -0.561145 0.479863" mass="0.121" diaginertia="7.5398e-05 7.4522e-05 2.37399e-05" />
+          <joint name="r0_l_sho_roll" class="hx12h" axis="1 0 0" />
+          <geom class="visual_accent" mesh="l_sho_roll_link" />
+          <geom name="r0_l_upper_arm_col" class="collision" type="capsule" fromto="-0.020 0.015 0 -0.020 0.060 0" size="0.016" />
+          <body name="r0_l_el_pitch_link" pos="-0.020003 0.074109 0">
+            <inertial pos="-0.0069756 0.012896 0.0002073" quat="-0.20604 0.650509 0.249985 0.686945" mass="0.045" diaginertia="1.05425e-05 8.79567e-06 7.46187e-06" />
+            <joint name="r0_l_el_pitch" class="hx12h" axis="0 -1 0" />
+            <geom class="visual" mesh="l_el_pitch_link" />
+            <body name="r0_l_el_yaw_link" pos="0.00039506 0.017019 0.019072">
+              <inertial pos="-0.00022583 0.0572712 -0.0138703" quat="0.747563 0.66352 0.0188373 -0.0231725" mass="0.102" diaginertia="0.000143205 0.000142106 2.94195e-05" />
+              <joint name="r0_l_el_yaw" class="hx12h" axis="0 0 1" />
+              <geom class="visual_accent" mesh="l_el_yaw_link" />
+              <geom name="r0_l_forearm_col" class="collision" type="capsule" fromto="0 0.015 -0.019 0 0.075 -0.019" size="0.016" />
+              <body name="r0_l_gripper_link" pos="0.019893 0.089232 -0.019072">
+                <inertial pos="-0.019384 0.0093137 -0.005426" quat="-0.159151 0.685412 -0.178235 0.687832" mass="0.0135" diaginertia="6.51914e-06 3.96161e-06 3.27925e-06" />
+                <joint name="r0_l_gripper" class="hx12h" axis="1 0 0" />
+                <geom class="visual" mesh="l_gripper_link" />
+                <geom name="r0_l_hand_col" class="collision" type="sphere" pos="-0.019 0.015 -0.005" size="0.014" />
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+    <body name="r1_base_link" pos="0.45 -0.45 0.22">
+      <freejoint name="r1_root" />
+      <inertial pos="0.00394313682998006 -7.92910841109997e-05 0.0504544952747596" mass="0.743" fullinertia="0.00121619 0.00104402 0.00108564 0.00000248 -0.00005348 -0.00000200" />
+      <geom name="r1_body_visual" class="visual_accent" mesh="body_link" />
+      <geom name="r1_body_col" class="collision" type="box" pos="-0.022 0 0.051" size="0.045 0.048 0.056" />
+      <site name="r1_imu_site" pos="-0.0459898 -0.0101 0.0702999" quat="0.5 0.5 -0.5 -0.5" size="0.005" rgba="1 0 0 1" />
+      <site name="r1_camera_site" pos="0.043014 0 0.152356" size="0.005" rgba="0 0.8 1 1" />
+      <body name="r1_r_hip_yaw_link" pos="0 -0.029 0">
+        <inertial pos="-3.08089e-05 0.00125727 -0.00137107" quat="0.685451 0.035864 -0.0116524 0.727142" mass="0.032" diaginertia="2.27792e-05 1.75538e-05 8.97703e-06" />
+        <joint name="r1_r_hip_yaw" class="hx35hm" axis="0 0 -1" />
+        <geom class="visual" mesh="r_hip_yaw_link" />
+        <body name="r1_r_hip_roll_link" pos="-0.01955 0 -0.0255">
+          <inertial pos="0.0013624 -0.000566876 -0.0134187" quat="0.498207 0.491474 0.501276 0.508887" mass="0.12" diaginertia="7.31184e-05 6.05065e-05 2.91551e-05" />
+          <joint name="r1_r_hip_roll" class="hx35h" axis="-1 0 0" />
+          <geom class="visual" mesh="r_hip_roll_link" />
+          <body name="r1_r_hip_pitch_link" pos="0.0190366 -0.02 0">
+            <inertial pos="0.0135944 0.0193812 -0.0727054" quat="0.738938 0.0427036 0.0407745 0.671181" mass="0.1065" diaginertia="0.000112942 0.000111046 4.06518e-05" />
+            <joint name="r1_r_hip_pitch" class="hx35h" axis="0 -1 0" />
+            <geom class="visual_accent" mesh="r_hip_pitch_link" />
+            <geom name="r1_r_thigh_col" class="collision" type="capsule" fromto="0 0.02 -0.015 0 0.02 -0.080" size="0.020" />
+            <body name="r1_r_knee_link" pos="-0.000372039 5e-05 -0.0968862">
+              <inertial pos="0.00334266 0.0196474 -0.0425049" quat="0.999535 -0.000104839 -0.0304235 0.0019934" mass="0.045" diaginertia="6.75039e-05 5.49998e-05 2.05563e-05" />
+              <joint name="r1_r_knee" class="hx35h" range="-3.1835 1.0053" axis="0 -1 0" />
+              <geom class="visual_accent" mesh="r_knee_link" />
+              <geom name="r1_r_shin_col" class="collision" type="capsule" fromto="0 0.02 -0.015 0 0.02 -0.075" size="0.019" />
+              <body name="r1_r_ank_pitch_link" pos="0.00103699 0 -0.0890766">
+                <inertial pos="-0.017544 0.0195632 0.0134182" quat="0.489309 0.496862 0.510389 0.503197" mass="0.12" diaginertia="7.36835e-05 6.10769e-05 2.91596e-05" />
+                <joint name="r1_r_ank_pitch" class="hx35h" axis="0 1 0" />
+                <geom class="visual" mesh="r_ank_pitch_link" />
+                <body name="r1_r_ank_roll_link" pos="-0.0190366 0.02 0">
+                  <inertial pos="0.0285085 -0.0128729 -0.017671" quat="0.0257514 0.696659 0.0389182 0.715883" mass="0.0675" diaginertia="0.000126012 9.21991e-05 4.20891e-05" />
+                  <joint name="r1_r_ank_roll" class="hx35h" axis="1 0 0" />
+                  <geom class="visual_accent" mesh="r_ank_roll_link" />
+                  <geom name="r1_r_foot_col" class="foot_collision" pos="0.02965 -0.0140 -0.0191" size="0.06745 0.0380 0.004" />
+                  <site name="r1_r_foot_site" pos="0.02965 -0.0140 -0.0211" size="0.068 0.039 0.003" type="box" rgba="0 1 0 0.2" />
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="r1_l_hip_yaw_link" pos="0 0.029 0">
+        <inertial pos="-3.11406e-05 -0.00125722 -0.0013713" quat="0.727661 -0.0116933 0.0358264 0.684901" mass="0.032" diaginertia="2.27801e-05 1.75528e-05 8.97707e-06" />
+        <joint name="r1_l_hip_yaw" class="hx35hm" axis="0 0 -1" />
+        <geom class="visual" mesh="l_hip_yaw_link" />
+        <body name="r1_l_hip_roll_link" pos="-0.01955 0 -0.0255">
+          <inertial pos="0.00136239 0.000566861 -0.0134187" quat="0.508887 0.501276 0.491474 0.498207" mass="0.12" diaginertia="7.31184e-05 6.05065e-05 2.91551e-05" />
+          <joint name="r1_l_hip_roll" class="hx35h" axis="-1 0 0" />
+          <geom class="visual" mesh="l_hip_roll_link" />
+          <body name="r1_l_hip_pitch_link" pos="0.019037 0.02 0">
+            <inertial pos="0.0135944 -0.0193812 -0.0727051" quat="0.671181 0.0407745 0.0427036 0.738938" mass="0.1065" diaginertia="0.000112942 0.000111046 4.06518e-05" />
+            <joint name="r1_l_hip_pitch" class="hx35h" axis="0 1 0" />
+            <geom class="visual_accent" mesh="l_hip_pitch_link" />
+            <geom name="r1_l_thigh_col" class="collision" type="capsule" fromto="0 -0.02 -0.015 0 -0.02 -0.080" size="0.020" />
+            <body name="r1_l_knee_link" pos="-0.00037204 -5e-05 -0.096886">
+              <inertial pos="0.00334256 -0.0196465 -0.0425053" quat="0.999536 8.38714e-05 -0.0304235 -0.00159474" mass="0.045" diaginertia="6.75038e-05 5.49999e-05 2.05563e-05" />
+              <joint name="r1_l_knee" class="hx35h" range="-1.0053 3.1835" axis="0 1 0" />
+              <geom class="visual_accent" mesh="l_knee_link" />
+              <geom name="r1_l_shin_col" class="collision" type="capsule" fromto="0 -0.02 -0.015 0 -0.02 -0.075" size="0.019" />
+              <body name="r1_l_ank_pitch_link" pos="0.001037 0 -0.089077">
+                <inertial pos="-0.017544 -0.0195632 0.0134182" quat="0.503197 0.510389 0.496862 0.489309" mass="0.12" diaginertia="7.36835e-05 6.10769e-05 2.91596e-05" />
+                <joint name="r1_l_ank_pitch" class="hx35h" axis="0 -1 0" />
+                <geom class="visual" mesh="l_ank_pitch_link" />
+                <body name="r1_l_ank_roll_link" pos="-0.019037 -0.02 0">
+                  <inertial pos="0.028508 0.012873 -0.017671" quat="-0.0257514 0.696659 -0.0389182 0.715883" mass="0.0675" diaginertia="0.000126012 9.21991e-05 4.20891e-05" />
+                  <joint name="r1_l_ank_roll" class="hx35h" axis="1 0 0" />
+                  <geom class="visual_accent" mesh="l_ank_roll_link" />
+                  <geom name="r1_l_foot_col" class="foot_collision" pos="0.02965 0.0140 -0.0191" size="0.06745 0.0380 0.004" />
+                  <site name="r1_l_foot_site" pos="0.02965 0.0140 -0.0211" size="0.068 0.039 0.003" type="box" rgba="0 1 0 0.2" />
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="r1_head_pan_link" pos="-0.00410029 0 0.1078">
+        <inertial pos="0.00549414 0.000156599 0.0141339" quat="0.693159 0.693116 0.139862 -0.139857" mass="0.00767349" diaginertia="2.17841e-06 1.77447e-06 9.86663e-07" />
+        <joint name="r1_head_pan" class="hx12h" axis="0 0 -1" />
+        <geom class="visual" mesh="head_pan_link" />
+        <body name="r1_head_tilt_link" pos="0.00904595 -0.0185734 0.0281579">
+          <inertial pos="0.0113381 0.0189173 0.0221227" quat="0.00744474 0.879474 -0.0114416 0.475751" mass="0.0262249" diaginertia="7.42721e-06 6.32366e-06 5.6713e-06" />
+          <joint name="r1_head_tilt" class="hx12h" axis="0 -1 0" />
+          <geom class="visual_accent" mesh="head_tilt_link" />
+          <geom name="r1_head_col" class="collision" type="sphere" pos="0.010 0.0185 0.022" size="0.028" />
+          <camera name="r1_head_cam" pos="0.038068 0.018573 0.016398" xyaxes="0 -1 0 0 0 1" fovy="60" />
+        </body>
+      </body>
+      <body name="r1_r_sho_pitch_link" pos="-5.46274e-05 -0.052491 0.087448">
+        <inertial pos="0.000375793 -0.0113307 2.09986e-06" quat="-0.00954592 0.707042 0.00954592 0.707042" mass="0.0128" diaginertia="5.03e-06 3.90135e-06 2.04865e-06" />
+        <joint name="r1_r_sho_pitch" class="hx12h" range="-0.5236 3.6652" axis="0 -1 0" />
+        <geom class="visual" mesh="r_sho_pitch_link" />
+        <body name="r1_r_sho_roll_link" pos="0.0200035 -0.021506 0">
+          <inertial pos="-0.0205038 -0.0278388 -6.10732e-05" quat="0.428351 0.520926 -0.479863 0.561145" mass="0.121" diaginertia="7.5398e-05 7.4522e-05 2.37399e-05" />
+          <joint name="r1_r_sho_roll" class="hx12h" axis="1 0 0" />
+          <geom class="visual_accent" mesh="r_sho_roll_link" />
+          <geom name="r1_r_upper_arm_col" class="collision" type="capsule" fromto="-0.020 -0.015 0 -0.020 -0.060 0" size="0.016" />
+          <body name="r1_r_el_pitch_link" pos="-0.0200035 -0.0741099 0">
+            <inertial pos="-0.00697553 -0.0128964 0.000205171" quat="0.20604 0.650509 -0.249985 0.686945" mass="0.045" diaginertia="1.05425e-05 8.79567e-06 7.46187e-06" />
+            <joint name="r1_r_el_pitch" class="hx12h" axis="0 -1 0" />
+            <geom class="visual" mesh="r_el_pitch_link" />
+            <body name="r1_r_el_yaw_link" pos="0.000397813 -0.0170183 0.0190702">
+              <inertial pos="-0.000228559 -0.0572724 -0.0138716" quat="0.66352 0.747563 0.0231725 -0.0188373" mass="0.102" diaginertia="0.000143205 0.000142106 2.94195e-05" />
+              <joint name="r1_r_el_yaw" class="hx12h" axis="0 0 1" />
+              <geom class="visual_accent" mesh="r_el_yaw_link" />
+              <geom name="r1_r_forearm_col" class="collision" type="capsule" fromto="0 -0.015 -0.019 0 -0.075 -0.019" size="0.016" />
+              <body name="r1_r_gripper_link" pos="0.0198902 -0.0892356 -0.0190702">
+                <inertial pos="-0.0193851 -0.00931115 -0.00543048" quat="0.159151 0.685412 0.178235 0.687832" mass="0.0135" diaginertia="6.51914e-06 3.96161e-06 3.27925e-06" />
+                <joint name="r1_r_gripper" class="hx12h" axis="1 0 0" />
+                <geom class="visual" mesh="r_gripper_link" />
+                <geom name="r1_r_hand_col" class="collision" type="sphere" pos="-0.019 -0.015 -0.005" size="0.014" />
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="r1_l_sho_pitch_link" pos="-5.4627e-05 0.052491 0.087448">
+        <inertial pos="0.000375774 0.0113303 1.96337e-06" quat="0.00954592 0.707042 -0.00954592 0.707042" mass="0.0128" diaginertia="5.03e-06 3.90135e-06 2.04865e-06" />
+        <joint name="r1_l_sho_pitch" class="hx12h" range="-0.5236 3.6652" axis="0 -1 0" />
+        <geom class="visual" mesh="l_sho_pitch_link" />
+        <body name="r1_l_sho_roll_link" pos="0.020003 0.021507 0">
+          <inertial pos="-0.020504 0.027838 -6.0431e-05" quat="0.520926 0.428351 -0.561145 0.479863" mass="0.121" diaginertia="7.5398e-05 7.4522e-05 2.37399e-05" />
+          <joint name="r1_l_sho_roll" class="hx12h" axis="1 0 0" />
+          <geom class="visual_accent" mesh="l_sho_roll_link" />
+          <geom name="r1_l_upper_arm_col" class="collision" type="capsule" fromto="-0.020 0.015 0 -0.020 0.060 0" size="0.016" />
+          <body name="r1_l_el_pitch_link" pos="-0.020003 0.074109 0">
+            <inertial pos="-0.0069756 0.012896 0.0002073" quat="-0.20604 0.650509 0.249985 0.686945" mass="0.045" diaginertia="1.05425e-05 8.79567e-06 7.46187e-06" />
+            <joint name="r1_l_el_pitch" class="hx12h" axis="0 -1 0" />
+            <geom class="visual" mesh="l_el_pitch_link" />
+            <body name="r1_l_el_yaw_link" pos="0.00039506 0.017019 0.019072">
+              <inertial pos="-0.00022583 0.0572712 -0.0138703" quat="0.747563 0.66352 0.0188373 -0.0231725" mass="0.102" diaginertia="0.000143205 0.000142106 2.94195e-05" />
+              <joint name="r1_l_el_yaw" class="hx12h" axis="0 0 1" />
+              <geom class="visual_accent" mesh="l_el_yaw_link" />
+              <geom name="r1_l_forearm_col" class="collision" type="capsule" fromto="0 0.015 -0.019 0 0.075 -0.019" size="0.016" />
+              <body name="r1_l_gripper_link" pos="0.019893 0.089232 -0.019072">
+                <inertial pos="-0.019384 0.0093137 -0.005426" quat="-0.159151 0.685412 -0.178235 0.687832" mass="0.0135" diaginertia="6.51914e-06 3.96161e-06 3.27925e-06" />
+                <joint name="r1_l_gripper" class="hx12h" axis="1 0 0" />
+                <geom class="visual" mesh="l_gripper_link" />
+                <geom name="r1_l_hand_col" class="collision" type="sphere" pos="-0.019 0.015 -0.005" size="0.014" />
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+    <body name="r2_base_link" pos="-0.45 0.45 0.22">
+      <freejoint name="r2_root" />
+      <inertial pos="0.00394313682998006 -7.92910841109997e-05 0.0504544952747596" mass="0.743" fullinertia="0.00121619 0.00104402 0.00108564 0.00000248 -0.00005348 -0.00000200" />
+      <geom name="r2_body_visual" class="visual_accent" mesh="body_link" />
+      <geom name="r2_body_col" class="collision" type="box" pos="-0.022 0 0.051" size="0.045 0.048 0.056" />
+      <site name="r2_imu_site" pos="-0.0459898 -0.0101 0.0702999" quat="0.5 0.5 -0.5 -0.5" size="0.005" rgba="1 0 0 1" />
+      <site name="r2_camera_site" pos="0.043014 0 0.152356" size="0.005" rgba="0 0.8 1 1" />
+      <body name="r2_r_hip_yaw_link" pos="0 -0.029 0">
+        <inertial pos="-3.08089e-05 0.00125727 -0.00137107" quat="0.685451 0.035864 -0.0116524 0.727142" mass="0.032" diaginertia="2.27792e-05 1.75538e-05 8.97703e-06" />
+        <joint name="r2_r_hip_yaw" class="hx35hm" axis="0 0 -1" />
+        <geom class="visual" mesh="r_hip_yaw_link" />
+        <body name="r2_r_hip_roll_link" pos="-0.01955 0 -0.0255">
+          <inertial pos="0.0013624 -0.000566876 -0.0134187" quat="0.498207 0.491474 0.501276 0.508887" mass="0.12" diaginertia="7.31184e-05 6.05065e-05 2.91551e-05" />
+          <joint name="r2_r_hip_roll" class="hx35h" axis="-1 0 0" />
+          <geom class="visual" mesh="r_hip_roll_link" />
+          <body name="r2_r_hip_pitch_link" pos="0.0190366 -0.02 0">
+            <inertial pos="0.0135944 0.0193812 -0.0727054" quat="0.738938 0.0427036 0.0407745 0.671181" mass="0.1065" diaginertia="0.000112942 0.000111046 4.06518e-05" />
+            <joint name="r2_r_hip_pitch" class="hx35h" axis="0 -1 0" />
+            <geom class="visual_accent" mesh="r_hip_pitch_link" />
+            <geom name="r2_r_thigh_col" class="collision" type="capsule" fromto="0 0.02 -0.015 0 0.02 -0.080" size="0.020" />
+            <body name="r2_r_knee_link" pos="-0.000372039 5e-05 -0.0968862">
+              <inertial pos="0.00334266 0.0196474 -0.0425049" quat="0.999535 -0.000104839 -0.0304235 0.0019934" mass="0.045" diaginertia="6.75039e-05 5.49998e-05 2.05563e-05" />
+              <joint name="r2_r_knee" class="hx35h" range="-3.1835 1.0053" axis="0 -1 0" />
+              <geom class="visual_accent" mesh="r_knee_link" />
+              <geom name="r2_r_shin_col" class="collision" type="capsule" fromto="0 0.02 -0.015 0 0.02 -0.075" size="0.019" />
+              <body name="r2_r_ank_pitch_link" pos="0.00103699 0 -0.0890766">
+                <inertial pos="-0.017544 0.0195632 0.0134182" quat="0.489309 0.496862 0.510389 0.503197" mass="0.12" diaginertia="7.36835e-05 6.10769e-05 2.91596e-05" />
+                <joint name="r2_r_ank_pitch" class="hx35h" axis="0 1 0" />
+                <geom class="visual" mesh="r_ank_pitch_link" />
+                <body name="r2_r_ank_roll_link" pos="-0.0190366 0.02 0">
+                  <inertial pos="0.0285085 -0.0128729 -0.017671" quat="0.0257514 0.696659 0.0389182 0.715883" mass="0.0675" diaginertia="0.000126012 9.21991e-05 4.20891e-05" />
+                  <joint name="r2_r_ank_roll" class="hx35h" axis="1 0 0" />
+                  <geom class="visual_accent" mesh="r_ank_roll_link" />
+                  <geom name="r2_r_foot_col" class="foot_collision" pos="0.02965 -0.0140 -0.0191" size="0.06745 0.0380 0.004" />
+                  <site name="r2_r_foot_site" pos="0.02965 -0.0140 -0.0211" size="0.068 0.039 0.003" type="box" rgba="0 1 0 0.2" />
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="r2_l_hip_yaw_link" pos="0 0.029 0">
+        <inertial pos="-3.11406e-05 -0.00125722 -0.0013713" quat="0.727661 -0.0116933 0.0358264 0.684901" mass="0.032" diaginertia="2.27801e-05 1.75528e-05 8.97707e-06" />
+        <joint name="r2_l_hip_yaw" class="hx35hm" axis="0 0 -1" />
+        <geom class="visual" mesh="l_hip_yaw_link" />
+        <body name="r2_l_hip_roll_link" pos="-0.01955 0 -0.0255">
+          <inertial pos="0.00136239 0.000566861 -0.0134187" quat="0.508887 0.501276 0.491474 0.498207" mass="0.12" diaginertia="7.31184e-05 6.05065e-05 2.91551e-05" />
+          <joint name="r2_l_hip_roll" class="hx35h" axis="-1 0 0" />
+          <geom class="visual" mesh="l_hip_roll_link" />
+          <body name="r2_l_hip_pitch_link" pos="0.019037 0.02 0">
+            <inertial pos="0.0135944 -0.0193812 -0.0727051" quat="0.671181 0.0407745 0.0427036 0.738938" mass="0.1065" diaginertia="0.000112942 0.000111046 4.06518e-05" />
+            <joint name="r2_l_hip_pitch" class="hx35h" axis="0 1 0" />
+            <geom class="visual_accent" mesh="l_hip_pitch_link" />
+            <geom name="r2_l_thigh_col" class="collision" type="capsule" fromto="0 -0.02 -0.015 0 -0.02 -0.080" size="0.020" />
+            <body name="r2_l_knee_link" pos="-0.00037204 -5e-05 -0.096886">
+              <inertial pos="0.00334256 -0.0196465 -0.0425053" quat="0.999536 8.38714e-05 -0.0304235 -0.00159474" mass="0.045" diaginertia="6.75038e-05 5.49999e-05 2.05563e-05" />
+              <joint name="r2_l_knee" class="hx35h" range="-1.0053 3.1835" axis="0 1 0" />
+              <geom class="visual_accent" mesh="l_knee_link" />
+              <geom name="r2_l_shin_col" class="collision" type="capsule" fromto="0 -0.02 -0.015 0 -0.02 -0.075" size="0.019" />
+              <body name="r2_l_ank_pitch_link" pos="0.001037 0 -0.089077">
+                <inertial pos="-0.017544 -0.0195632 0.0134182" quat="0.503197 0.510389 0.496862 0.489309" mass="0.12" diaginertia="7.36835e-05 6.10769e-05 2.91596e-05" />
+                <joint name="r2_l_ank_pitch" class="hx35h" axis="0 -1 0" />
+                <geom class="visual" mesh="l_ank_pitch_link" />
+                <body name="r2_l_ank_roll_link" pos="-0.019037 -0.02 0">
+                  <inertial pos="0.028508 0.012873 -0.017671" quat="-0.0257514 0.696659 -0.0389182 0.715883" mass="0.0675" diaginertia="0.000126012 9.21991e-05 4.20891e-05" />
+                  <joint name="r2_l_ank_roll" class="hx35h" axis="1 0 0" />
+                  <geom class="visual_accent" mesh="l_ank_roll_link" />
+                  <geom name="r2_l_foot_col" class="foot_collision" pos="0.02965 0.0140 -0.0191" size="0.06745 0.0380 0.004" />
+                  <site name="r2_l_foot_site" pos="0.02965 0.0140 -0.0211" size="0.068 0.039 0.003" type="box" rgba="0 1 0 0.2" />
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="r2_head_pan_link" pos="-0.00410029 0 0.1078">
+        <inertial pos="0.00549414 0.000156599 0.0141339" quat="0.693159 0.693116 0.139862 -0.139857" mass="0.00767349" diaginertia="2.17841e-06 1.77447e-06 9.86663e-07" />
+        <joint name="r2_head_pan" class="hx12h" axis="0 0 -1" />
+        <geom class="visual" mesh="head_pan_link" />
+        <body name="r2_head_tilt_link" pos="0.00904595 -0.0185734 0.0281579">
+          <inertial pos="0.0113381 0.0189173 0.0221227" quat="0.00744474 0.879474 -0.0114416 0.475751" mass="0.0262249" diaginertia="7.42721e-06 6.32366e-06 5.6713e-06" />
+          <joint name="r2_head_tilt" class="hx12h" axis="0 -1 0" />
+          <geom class="visual_accent" mesh="head_tilt_link" />
+          <geom name="r2_head_col" class="collision" type="sphere" pos="0.010 0.0185 0.022" size="0.028" />
+          <camera name="r2_head_cam" pos="0.038068 0.018573 0.016398" xyaxes="0 -1 0 0 0 1" fovy="60" />
+        </body>
+      </body>
+      <body name="r2_r_sho_pitch_link" pos="-5.46274e-05 -0.052491 0.087448">
+        <inertial pos="0.000375793 -0.0113307 2.09986e-06" quat="-0.00954592 0.707042 0.00954592 0.707042" mass="0.0128" diaginertia="5.03e-06 3.90135e-06 2.04865e-06" />
+        <joint name="r2_r_sho_pitch" class="hx12h" range="-0.5236 3.6652" axis="0 -1 0" />
+        <geom class="visual" mesh="r_sho_pitch_link" />
+        <body name="r2_r_sho_roll_link" pos="0.0200035 -0.021506 0">
+          <inertial pos="-0.0205038 -0.0278388 -6.10732e-05" quat="0.428351 0.520926 -0.479863 0.561145" mass="0.121" diaginertia="7.5398e-05 7.4522e-05 2.37399e-05" />
+          <joint name="r2_r_sho_roll" class="hx12h" axis="1 0 0" />
+          <geom class="visual_accent" mesh="r_sho_roll_link" />
+          <geom name="r2_r_upper_arm_col" class="collision" type="capsule" fromto="-0.020 -0.015 0 -0.020 -0.060 0" size="0.016" />
+          <body name="r2_r_el_pitch_link" pos="-0.0200035 -0.0741099 0">
+            <inertial pos="-0.00697553 -0.0128964 0.000205171" quat="0.20604 0.650509 -0.249985 0.686945" mass="0.045" diaginertia="1.05425e-05 8.79567e-06 7.46187e-06" />
+            <joint name="r2_r_el_pitch" class="hx12h" axis="0 -1 0" />
+            <geom class="visual" mesh="r_el_pitch_link" />
+            <body name="r2_r_el_yaw_link" pos="0.000397813 -0.0170183 0.0190702">
+              <inertial pos="-0.000228559 -0.0572724 -0.0138716" quat="0.66352 0.747563 0.0231725 -0.0188373" mass="0.102" diaginertia="0.000143205 0.000142106 2.94195e-05" />
+              <joint name="r2_r_el_yaw" class="hx12h" axis="0 0 1" />
+              <geom class="visual_accent" mesh="r_el_yaw_link" />
+              <geom name="r2_r_forearm_col" class="collision" type="capsule" fromto="0 -0.015 -0.019 0 -0.075 -0.019" size="0.016" />
+              <body name="r2_r_gripper_link" pos="0.0198902 -0.0892356 -0.0190702">
+                <inertial pos="-0.0193851 -0.00931115 -0.00543048" quat="0.159151 0.685412 0.178235 0.687832" mass="0.0135" diaginertia="6.51914e-06 3.96161e-06 3.27925e-06" />
+                <joint name="r2_r_gripper" class="hx12h" axis="1 0 0" />
+                <geom class="visual" mesh="r_gripper_link" />
+                <geom name="r2_r_hand_col" class="collision" type="sphere" pos="-0.019 -0.015 -0.005" size="0.014" />
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="r2_l_sho_pitch_link" pos="-5.4627e-05 0.052491 0.087448">
+        <inertial pos="0.000375774 0.0113303 1.96337e-06" quat="0.00954592 0.707042 -0.00954592 0.707042" mass="0.0128" diaginertia="5.03e-06 3.90135e-06 2.04865e-06" />
+        <joint name="r2_l_sho_pitch" class="hx12h" range="-0.5236 3.6652" axis="0 -1 0" />
+        <geom class="visual" mesh="l_sho_pitch_link" />
+        <body name="r2_l_sho_roll_link" pos="0.020003 0.021507 0">
+          <inertial pos="-0.020504 0.027838 -6.0431e-05" quat="0.520926 0.428351 -0.561145 0.479863" mass="0.121" diaginertia="7.5398e-05 7.4522e-05 2.37399e-05" />
+          <joint name="r2_l_sho_roll" class="hx12h" axis="1 0 0" />
+          <geom class="visual_accent" mesh="l_sho_roll_link" />
+          <geom name="r2_l_upper_arm_col" class="collision" type="capsule" fromto="-0.020 0.015 0 -0.020 0.060 0" size="0.016" />
+          <body name="r2_l_el_pitch_link" pos="-0.020003 0.074109 0">
+            <inertial pos="-0.0069756 0.012896 0.0002073" quat="-0.20604 0.650509 0.249985 0.686945" mass="0.045" diaginertia="1.05425e-05 8.79567e-06 7.46187e-06" />
+            <joint name="r2_l_el_pitch" class="hx12h" axis="0 -1 0" />
+            <geom class="visual" mesh="l_el_pitch_link" />
+            <body name="r2_l_el_yaw_link" pos="0.00039506 0.017019 0.019072">
+              <inertial pos="-0.00022583 0.0572712 -0.0138703" quat="0.747563 0.66352 0.0188373 -0.0231725" mass="0.102" diaginertia="0.000143205 0.000142106 2.94195e-05" />
+              <joint name="r2_l_el_yaw" class="hx12h" axis="0 0 1" />
+              <geom class="visual_accent" mesh="l_el_yaw_link" />
+              <geom name="r2_l_forearm_col" class="collision" type="capsule" fromto="0 0.015 -0.019 0 0.075 -0.019" size="0.016" />
+              <body name="r2_l_gripper_link" pos="0.019893 0.089232 -0.019072">
+                <inertial pos="-0.019384 0.0093137 -0.005426" quat="-0.159151 0.685412 -0.178235 0.687832" mass="0.0135" diaginertia="6.51914e-06 3.96161e-06 3.27925e-06" />
+                <joint name="r2_l_gripper" class="hx12h" axis="1 0 0" />
+                <geom class="visual" mesh="l_gripper_link" />
+                <geom name="r2_l_hand_col" class="collision" type="sphere" pos="-0.019 0.015 -0.005" size="0.014" />
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+    <body name="r3_base_link" pos="0.45 0.45 0.22">
+      <freejoint name="r3_root" />
+      <inertial pos="0.00394313682998006 -7.92910841109997e-05 0.0504544952747596" mass="0.743" fullinertia="0.00121619 0.00104402 0.00108564 0.00000248 -0.00005348 -0.00000200" />
+      <geom name="r3_body_visual" class="visual_accent" mesh="body_link" />
+      <geom name="r3_body_col" class="collision" type="box" pos="-0.022 0 0.051" size="0.045 0.048 0.056" />
+      <site name="r3_imu_site" pos="-0.0459898 -0.0101 0.0702999" quat="0.5 0.5 -0.5 -0.5" size="0.005" rgba="1 0 0 1" />
+      <site name="r3_camera_site" pos="0.043014 0 0.152356" size="0.005" rgba="0 0.8 1 1" />
+      <body name="r3_r_hip_yaw_link" pos="0 -0.029 0">
+        <inertial pos="-3.08089e-05 0.00125727 -0.00137107" quat="0.685451 0.035864 -0.0116524 0.727142" mass="0.032" diaginertia="2.27792e-05 1.75538e-05 8.97703e-06" />
+        <joint name="r3_r_hip_yaw" class="hx35hm" axis="0 0 -1" />
+        <geom class="visual" mesh="r_hip_yaw_link" />
+        <body name="r3_r_hip_roll_link" pos="-0.01955 0 -0.0255">
+          <inertial pos="0.0013624 -0.000566876 -0.0134187" quat="0.498207 0.491474 0.501276 0.508887" mass="0.12" diaginertia="7.31184e-05 6.05065e-05 2.91551e-05" />
+          <joint name="r3_r_hip_roll" class="hx35h" axis="-1 0 0" />
+          <geom class="visual" mesh="r_hip_roll_link" />
+          <body name="r3_r_hip_pitch_link" pos="0.0190366 -0.02 0">
+            <inertial pos="0.0135944 0.0193812 -0.0727054" quat="0.738938 0.0427036 0.0407745 0.671181" mass="0.1065" diaginertia="0.000112942 0.000111046 4.06518e-05" />
+            <joint name="r3_r_hip_pitch" class="hx35h" axis="0 -1 0" />
+            <geom class="visual_accent" mesh="r_hip_pitch_link" />
+            <geom name="r3_r_thigh_col" class="collision" type="capsule" fromto="0 0.02 -0.015 0 0.02 -0.080" size="0.020" />
+            <body name="r3_r_knee_link" pos="-0.000372039 5e-05 -0.0968862">
+              <inertial pos="0.00334266 0.0196474 -0.0425049" quat="0.999535 -0.000104839 -0.0304235 0.0019934" mass="0.045" diaginertia="6.75039e-05 5.49998e-05 2.05563e-05" />
+              <joint name="r3_r_knee" class="hx35h" range="-3.1835 1.0053" axis="0 -1 0" />
+              <geom class="visual_accent" mesh="r_knee_link" />
+              <geom name="r3_r_shin_col" class="collision" type="capsule" fromto="0 0.02 -0.015 0 0.02 -0.075" size="0.019" />
+              <body name="r3_r_ank_pitch_link" pos="0.00103699 0 -0.0890766">
+                <inertial pos="-0.017544 0.0195632 0.0134182" quat="0.489309 0.496862 0.510389 0.503197" mass="0.12" diaginertia="7.36835e-05 6.10769e-05 2.91596e-05" />
+                <joint name="r3_r_ank_pitch" class="hx35h" axis="0 1 0" />
+                <geom class="visual" mesh="r_ank_pitch_link" />
+                <body name="r3_r_ank_roll_link" pos="-0.0190366 0.02 0">
+                  <inertial pos="0.0285085 -0.0128729 -0.017671" quat="0.0257514 0.696659 0.0389182 0.715883" mass="0.0675" diaginertia="0.000126012 9.21991e-05 4.20891e-05" />
+                  <joint name="r3_r_ank_roll" class="hx35h" axis="1 0 0" />
+                  <geom class="visual_accent" mesh="r_ank_roll_link" />
+                  <geom name="r3_r_foot_col" class="foot_collision" pos="0.02965 -0.0140 -0.0191" size="0.06745 0.0380 0.004" />
+                  <site name="r3_r_foot_site" pos="0.02965 -0.0140 -0.0211" size="0.068 0.039 0.003" type="box" rgba="0 1 0 0.2" />
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="r3_l_hip_yaw_link" pos="0 0.029 0">
+        <inertial pos="-3.11406e-05 -0.00125722 -0.0013713" quat="0.727661 -0.0116933 0.0358264 0.684901" mass="0.032" diaginertia="2.27801e-05 1.75528e-05 8.97707e-06" />
+        <joint name="r3_l_hip_yaw" class="hx35hm" axis="0 0 -1" />
+        <geom class="visual" mesh="l_hip_yaw_link" />
+        <body name="r3_l_hip_roll_link" pos="-0.01955 0 -0.0255">
+          <inertial pos="0.00136239 0.000566861 -0.0134187" quat="0.508887 0.501276 0.491474 0.498207" mass="0.12" diaginertia="7.31184e-05 6.05065e-05 2.91551e-05" />
+          <joint name="r3_l_hip_roll" class="hx35h" axis="-1 0 0" />
+          <geom class="visual" mesh="l_hip_roll_link" />
+          <body name="r3_l_hip_pitch_link" pos="0.019037 0.02 0">
+            <inertial pos="0.0135944 -0.0193812 -0.0727051" quat="0.671181 0.0407745 0.0427036 0.738938" mass="0.1065" diaginertia="0.000112942 0.000111046 4.06518e-05" />
+            <joint name="r3_l_hip_pitch" class="hx35h" axis="0 1 0" />
+            <geom class="visual_accent" mesh="l_hip_pitch_link" />
+            <geom name="r3_l_thigh_col" class="collision" type="capsule" fromto="0 -0.02 -0.015 0 -0.02 -0.080" size="0.020" />
+            <body name="r3_l_knee_link" pos="-0.00037204 -5e-05 -0.096886">
+              <inertial pos="0.00334256 -0.0196465 -0.0425053" quat="0.999536 8.38714e-05 -0.0304235 -0.00159474" mass="0.045" diaginertia="6.75038e-05 5.49999e-05 2.05563e-05" />
+              <joint name="r3_l_knee" class="hx35h" range="-1.0053 3.1835" axis="0 1 0" />
+              <geom class="visual_accent" mesh="l_knee_link" />
+              <geom name="r3_l_shin_col" class="collision" type="capsule" fromto="0 -0.02 -0.015 0 -0.02 -0.075" size="0.019" />
+              <body name="r3_l_ank_pitch_link" pos="0.001037 0 -0.089077">
+                <inertial pos="-0.017544 -0.0195632 0.0134182" quat="0.503197 0.510389 0.496862 0.489309" mass="0.12" diaginertia="7.36835e-05 6.10769e-05 2.91596e-05" />
+                <joint name="r3_l_ank_pitch" class="hx35h" axis="0 -1 0" />
+                <geom class="visual" mesh="l_ank_pitch_link" />
+                <body name="r3_l_ank_roll_link" pos="-0.019037 -0.02 0">
+                  <inertial pos="0.028508 0.012873 -0.017671" quat="-0.0257514 0.696659 -0.0389182 0.715883" mass="0.0675" diaginertia="0.000126012 9.21991e-05 4.20891e-05" />
+                  <joint name="r3_l_ank_roll" class="hx35h" axis="1 0 0" />
+                  <geom class="visual_accent" mesh="l_ank_roll_link" />
+                  <geom name="r3_l_foot_col" class="foot_collision" pos="0.02965 0.0140 -0.0191" size="0.06745 0.0380 0.004" />
+                  <site name="r3_l_foot_site" pos="0.02965 0.0140 -0.0211" size="0.068 0.039 0.003" type="box" rgba="0 1 0 0.2" />
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="r3_head_pan_link" pos="-0.00410029 0 0.1078">
+        <inertial pos="0.00549414 0.000156599 0.0141339" quat="0.693159 0.693116 0.139862 -0.139857" mass="0.00767349" diaginertia="2.17841e-06 1.77447e-06 9.86663e-07" />
+        <joint name="r3_head_pan" class="hx12h" axis="0 0 -1" />
+        <geom class="visual" mesh="head_pan_link" />
+        <body name="r3_head_tilt_link" pos="0.00904595 -0.0185734 0.0281579">
+          <inertial pos="0.0113381 0.0189173 0.0221227" quat="0.00744474 0.879474 -0.0114416 0.475751" mass="0.0262249" diaginertia="7.42721e-06 6.32366e-06 5.6713e-06" />
+          <joint name="r3_head_tilt" class="hx12h" axis="0 -1 0" />
+          <geom class="visual_accent" mesh="head_tilt_link" />
+          <geom name="r3_head_col" class="collision" type="sphere" pos="0.010 0.0185 0.022" size="0.028" />
+          <camera name="r3_head_cam" pos="0.038068 0.018573 0.016398" xyaxes="0 -1 0 0 0 1" fovy="60" />
+        </body>
+      </body>
+      <body name="r3_r_sho_pitch_link" pos="-5.46274e-05 -0.052491 0.087448">
+        <inertial pos="0.000375793 -0.0113307 2.09986e-06" quat="-0.00954592 0.707042 0.00954592 0.707042" mass="0.0128" diaginertia="5.03e-06 3.90135e-06 2.04865e-06" />
+        <joint name="r3_r_sho_pitch" class="hx12h" range="-0.5236 3.6652" axis="0 -1 0" />
+        <geom class="visual" mesh="r_sho_pitch_link" />
+        <body name="r3_r_sho_roll_link" pos="0.0200035 -0.021506 0">
+          <inertial pos="-0.0205038 -0.0278388 -6.10732e-05" quat="0.428351 0.520926 -0.479863 0.561145" mass="0.121" diaginertia="7.5398e-05 7.4522e-05 2.37399e-05" />
+          <joint name="r3_r_sho_roll" class="hx12h" axis="1 0 0" />
+          <geom class="visual_accent" mesh="r_sho_roll_link" />
+          <geom name="r3_r_upper_arm_col" class="collision" type="capsule" fromto="-0.020 -0.015 0 -0.020 -0.060 0" size="0.016" />
+          <body name="r3_r_el_pitch_link" pos="-0.0200035 -0.0741099 0">
+            <inertial pos="-0.00697553 -0.0128964 0.000205171" quat="0.20604 0.650509 -0.249985 0.686945" mass="0.045" diaginertia="1.05425e-05 8.79567e-06 7.46187e-06" />
+            <joint name="r3_r_el_pitch" class="hx12h" axis="0 -1 0" />
+            <geom class="visual" mesh="r_el_pitch_link" />
+            <body name="r3_r_el_yaw_link" pos="0.000397813 -0.0170183 0.0190702">
+              <inertial pos="-0.000228559 -0.0572724 -0.0138716" quat="0.66352 0.747563 0.0231725 -0.0188373" mass="0.102" diaginertia="0.000143205 0.000142106 2.94195e-05" />
+              <joint name="r3_r_el_yaw" class="hx12h" axis="0 0 1" />
+              <geom class="visual_accent" mesh="r_el_yaw_link" />
+              <geom name="r3_r_forearm_col" class="collision" type="capsule" fromto="0 -0.015 -0.019 0 -0.075 -0.019" size="0.016" />
+              <body name="r3_r_gripper_link" pos="0.0198902 -0.0892356 -0.0190702">
+                <inertial pos="-0.0193851 -0.00931115 -0.00543048" quat="0.159151 0.685412 0.178235 0.687832" mass="0.0135" diaginertia="6.51914e-06 3.96161e-06 3.27925e-06" />
+                <joint name="r3_r_gripper" class="hx12h" axis="1 0 0" />
+                <geom class="visual" mesh="r_gripper_link" />
+                <geom name="r3_r_hand_col" class="collision" type="sphere" pos="-0.019 -0.015 -0.005" size="0.014" />
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="r3_l_sho_pitch_link" pos="-5.4627e-05 0.052491 0.087448">
+        <inertial pos="0.000375774 0.0113303 1.96337e-06" quat="0.00954592 0.707042 -0.00954592 0.707042" mass="0.0128" diaginertia="5.03e-06 3.90135e-06 2.04865e-06" />
+        <joint name="r3_l_sho_pitch" class="hx12h" range="-0.5236 3.6652" axis="0 -1 0" />
+        <geom class="visual" mesh="l_sho_pitch_link" />
+        <body name="r3_l_sho_roll_link" pos="0.020003 0.021507 0">
+          <inertial pos="-0.020504 0.027838 -6.0431e-05" quat="0.520926 0.428351 -0.561145 0.479863" mass="0.121" diaginertia="7.5398e-05 7.4522e-05 2.37399e-05" />
+          <joint name="r3_l_sho_roll" class="hx12h" axis="1 0 0" />
+          <geom class="visual_accent" mesh="l_sho_roll_link" />
+          <geom name="r3_l_upper_arm_col" class="collision" type="capsule" fromto="-0.020 0.015 0 -0.020 0.060 0" size="0.016" />
+          <body name="r3_l_el_pitch_link" pos="-0.020003 0.074109 0">
+            <inertial pos="-0.0069756 0.012896 0.0002073" quat="-0.20604 0.650509 0.249985 0.686945" mass="0.045" diaginertia="1.05425e-05 8.79567e-06 7.46187e-06" />
+            <joint name="r3_l_el_pitch" class="hx12h" axis="0 -1 0" />
+            <geom class="visual" mesh="l_el_pitch_link" />
+            <body name="r3_l_el_yaw_link" pos="0.00039506 0.017019 0.019072">
+              <inertial pos="-0.00022583 0.0572712 -0.0138703" quat="0.747563 0.66352 0.0188373 -0.0231725" mass="0.102" diaginertia="0.000143205 0.000142106 2.94195e-05" />
+              <joint name="r3_l_el_yaw" class="hx12h" axis="0 0 1" />
+              <geom class="visual_accent" mesh="l_el_yaw_link" />
+              <geom name="r3_l_forearm_col" class="collision" type="capsule" fromto="0 0.015 -0.019 0 0.075 -0.019" size="0.016" />
+              <body name="r3_l_gripper_link" pos="0.019893 0.089232 -0.019072">
+                <inertial pos="-0.019384 0.0093137 -0.005426" quat="-0.159151 0.685412 -0.178235 0.687832" mass="0.0135" diaginertia="6.51914e-06 3.96161e-06 3.27925e-06" />
+                <joint name="r3_l_gripper" class="hx12h" axis="1 0 0" />
+                <geom class="visual" mesh="l_gripper_link" />
+                <geom name="r3_l_hand_col" class="collision" type="sphere" pos="-0.019 0.015 -0.005" size="0.014" />
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>

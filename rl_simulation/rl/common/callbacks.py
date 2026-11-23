@@ -106,3 +106,71 @@ class LiveViewerCallback(BaseCallback):
                 time.sleep(self.dt - elapsed)
 
         return True
+
+
+class MultiViewerCallback(BaseCallback):
+    """
+    Decoupled multi-robot observer callback for MuJoCo passive viewer.
+
+    Copies state (qpos) from N parallel training environments into a shared
+    multi-robot visual scene (e.g. scene_multi4.xml) without modifying training
+    physics or blocking CPU training threads.
+    """
+
+    def __init__(
+        self,
+        viewer: Any,
+        visual_model: Any,
+        visual_data: Any,
+        envs: List[Any],
+        offsets: List[Tuple[float, float]],
+        fps: int = 50,
+        realtime_lock: bool = False,
+        speed: float = 1.0,
+        verbose: int = 0,
+    ) -> None:
+        super().__init__(verbose)
+        self.viewer = viewer
+        self.visual_model = visual_model
+        self.visual_data = visual_data
+        self.envs = envs
+        self.offsets = offsets
+        self.fps = fps
+        self.realtime_lock = realtime_lock
+        self.speed = float(speed)
+        self.dt = (1.0 / max(1, fps)) / max(0.1, self.speed) if self.speed > 0 else 0.0
+        self.last_sync_time = 0.0
+
+    def _on_step(self) -> bool:
+        if not self.viewer.is_running():
+            print("\n[INFO] Visor interactivo multi-robot cerrado. Finalizando entrenamiento limpiamente.")
+            return False
+
+        now = time.perf_counter()
+        elapsed = now - self.last_sync_time
+
+        # If not locking to physical real-time, throttle viewer refresh to target FPS
+        if not self.realtime_lock and elapsed < self.dt:
+            return True
+
+        self.last_sync_time = now
+
+        # Mirror states from N parallel environments to multi-robot visual scene
+        for k, env in enumerate(self.envs):
+            ox, oy = self.offsets[k]
+            idx = k * 31
+            self.visual_data.qpos[idx + 0] = ox + float(env.data.qpos[0])
+            self.visual_data.qpos[idx + 1] = oy + float(env.data.qpos[1])
+            self.visual_data.qpos[idx + 2] = float(env.data.qpos[2])
+            self.visual_data.qpos[idx + 3 : idx + 31] = env.data.qpos[3 : 31]
+
+        mujoco.mj_forward(self.visual_model, self.visual_data)
+        self.viewer.sync()
+
+        # If strict real-time lock requested by user, pace simulation
+        if self.realtime_lock and self.dt > 0:
+            step_elapsed = time.perf_counter() - now
+            if step_elapsed < self.dt:
+                time.sleep(self.dt - step_elapsed)
+
+        return True
