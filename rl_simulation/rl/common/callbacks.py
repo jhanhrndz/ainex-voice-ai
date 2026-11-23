@@ -35,6 +35,7 @@ class AiNexTelemetryCallback(BaseCallback):
             "standing_counter": [],
             "reward_height": [],
             "reward_upright": [],
+            "cost_arm_asym": [],
         }
 
     def _on_step(self) -> bool:

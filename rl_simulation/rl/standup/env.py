@@ -82,11 +82,25 @@ class AiNexStandupEnv(gym.Env):
              for jn in self.active_joint_names],
             dtype=np.int32,
         )
-        self.active_actuator_indices = np.arange(20, dtype=np.int32)
 
-        # Joint-specific action scale ranges (radians) around nominal posture:
+        # Precise mapping from active servo ID to MuJoCo actuator index
+        # (Resolves URDF/Nelson empirical difference where servos 17/18=yaw, 19/20=pitch)
+        self.servo_to_actuator_idx = np.zeros(20, dtype=np.int32)
+        for i, sid in enumerate(self.active_servo_ids):
+            jname = self.active_joint_names[i]
+            jid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, jname)
+            act_id = -1
+            for a in range(self.model.nu):
+                if self.model.actuator_trnid[a, 0] == jid:
+                    act_id = a
+                    break
+            if act_id == -1:
+                raise ValueError(f"No actuator found driving joint {jname} (servo {sid})")
+            self.servo_to_actuator_idx[i] = act_id
+
+        # Joint-specific action scale ranges (radians) around push-ready nominal posture:
         # Legs: ankles (0.6 rad), pitch (1.0 rad), knees deep flex (1.9 rad), hips (1.4 rad)
-        # Arms: shoulders (2.0 rad to push floor), roll (1.0 rad), elbows (1.6 rad)
+        # Arms: shoulders pitch (1.4 rad), roll (0.8 rad), elbow yaw (0.6 rad), elbow pitch (1.2 rad)
         self.joint_action_ranges = np.array([
             0.60,  # 01 l_ank_roll
             0.60,  # 02 r_ank_roll
@@ -100,20 +114,34 @@ class AiNexStandupEnv(gym.Env):
             0.60,  # 10 r_hip_roll
             0.50,  # 11 l_hip_yaw
             0.50,  # 12 r_hip_yaw
-            2.00,  # 13 l_sho_pitch (push off floor)
-            2.00,  # 14 r_sho_pitch (push off floor)
-            1.00,  # 15 l_sho_roll
-            1.00,  # 16 r_sho_roll
-            1.60,  # 17 l_el_pitch (elbow press)
-            1.60,  # 18 r_el_pitch (elbow press)
-            0.80,  # 19 l_el_yaw
-            0.80,  # 20 r_el_yaw
+            1.40,  # 13 l_sho_pitch (centered for push-up)
+            1.40,  # 14 r_sho_pitch (centered for push-up)
+            0.80,  # 15 l_sho_roll (lateral hand planting)
+            0.80,  # 16 r_sho_roll (lateral hand planting)
+            0.60,  # 17 l_el_yaw
+            0.60,  # 18 r_el_yaw
+            1.20,  # 19 l_el_pitch (elbow push flexion)
+            1.20,  # 20 r_el_pitch (elbow push flexion)
         ], dtype=np.float32)
 
-        self.nominal_rads = np.array(
-            [self.adapter.pulse_to_rad(sid, self.nominal_pulses[sid]) for sid in self.active_servo_ids],
-            dtype=np.float32,
-        )
+        # Standup-ready nominal joint posture:
+        # Legs: walk_ready crouch
+        # Arms: shoulders pitched forward (+1.2 rad) & rolled out (±0.7 rad) with bent elbows (-1.2 rad)
+        #       placing palms directly on the floor in front of chest ready to push.
+        self.nominal_rads = np.zeros(20, dtype=np.float32)
+        for i, sid in enumerate(self.active_servo_ids):
+            if sid <= 12:
+                self.nominal_rads[i] = self.adapter.pulse_to_rad(sid, self.nominal_pulses[sid])
+            elif sid in (13, 14):
+                self.nominal_rads[i] = 1.20  # shoulders pitched forward
+            elif sid == 15:
+                self.nominal_rads[i] = -0.70  # left shoulder abducted outwards
+            elif sid == 16:
+                self.nominal_rads[i] = 0.70   # right shoulder abducted outwards
+            elif sid in (17, 18):
+                self.nominal_rads[i] = 0.00   # neutral elbow yaw
+            elif sid in (19, 20):
+                self.nominal_rads[i] = -1.20  # elbows bent ready to press
 
         self.base_link_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
         self.floor_geom_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "floor")
@@ -170,6 +198,14 @@ class AiNexStandupEnv(gym.Env):
 
         # Apply nominal resting posture to joints
         self.adapter.apply_pulses_to_mujoco(self.model, self.data, self.nominal_pulses, set_qpos=True, set_ctrl=True)
+
+        # Apply standup push posture to arms in qpos and ctrl (palms in front of chest ready to press)
+        for i, sid in enumerate(self.active_servo_ids):
+            if sid > 12:
+                qpos_idx = self.active_qpos_indices[i]
+                act_idx = self.servo_to_actuator_idx[i]
+                self.data.qpos[qpos_idx] = self.nominal_rads[i]
+                self.data.ctrl[act_idx] = self.nominal_rads[i]
 
         # Position robot lying on the floor without initial floor penetration
         self.data.qpos[0] = 0.0
@@ -229,9 +265,10 @@ class AiNexStandupEnv(gym.Env):
 
         # 2. Apply control action scaled per joint range and clipped to valid actuator limits
         for i, sid in enumerate(self.active_servo_ids):
+            act_id = self.servo_to_actuator_idx[i]
             target_rad = self.nominal_rads[i] + self.joint_action_ranges[i] * self.filtered_action[i]
-            ctrl_min, ctrl_max = self.model.actuator_ctrlrange[i]
-            self.data.ctrl[i] = np.clip(target_rad, ctrl_min, ctrl_max)
+            ctrl_min, ctrl_max = self.model.actuator_ctrlrange[act_id]
+            self.data.ctrl[act_id] = np.clip(target_rad, ctrl_min, ctrl_max)
 
         # 3. Step MuJoCo physics (10 substeps of 0.002s = 0.020s at 50 Hz)
         for _ in range(self.n_substeps):
@@ -271,11 +308,19 @@ class AiNexStandupEnv(gym.Env):
             self.standing_counter = max(0, self.standing_counter - 1)
             r_standing = 0.0
 
-        # E. Effort and smoothness costs
+        # E. Effort, smoothness, and arm symmetry costs
         c_effort = 0.003 * float(np.sum(action ** 2))
         c_smoothness = 0.010 * float(np.sum((action - self.prev_action) ** 2))
 
-        reward = float(r_height + r_upright + r_feet + r_standing - c_effort - c_smoothness)
+        # Arm symmetry cost: enforces coordinated bilateral push (arms mirror each other)
+        # (idx 12/13=sho_pitch, 14/15=sho_roll, 16/17=el_yaw, 18/19=el_pitch)
+        asym_sho_pitch = (self.filtered_action[12] - self.filtered_action[13]) ** 2
+        asym_sho_roll = (self.filtered_action[14] + self.filtered_action[15]) ** 2
+        asym_el_yaw = (self.filtered_action[16] + self.filtered_action[17]) ** 2
+        asym_el_pitch = (self.filtered_action[18] - self.filtered_action[19]) ** 2
+        c_arm_asym = 0.040 * float(asym_sho_pitch + asym_sho_roll + asym_el_yaw + asym_el_pitch)
+
+        reward = float(r_height + r_upright + r_feet + r_standing - c_effort - c_smoothness - c_arm_asym)
         self.prev_action = np.copy(action)
 
         # Early success termination: if standing steadily for 25 steps (0.50 s)
@@ -295,6 +340,7 @@ class AiNexStandupEnv(gym.Env):
             "standing_counter": self.standing_counter,
             "reward_height": float(r_height),
             "reward_upright": float(r_upright),
+            "cost_arm_asym": float(c_arm_asym),
         }
         return obs, reward, terminated, truncated, info
 
