@@ -300,9 +300,9 @@ class AiNexStandupEnv(gym.Env):
         r_touch = float(obs[-1])
         feet_touch_factor = (l_touch + r_touch) / 2.0
 
-        # A. Side-roll / back-lying penalty (prevents reward hacking by lying sideways)
+        # A. Side-roll penalty (strictly penalizes any lateral roll deviation)
         abs_roll = abs(roll)
-        c_side_roll = 3.0 * (abs_roll - math.radians(25.0)) if abs_roll > math.radians(25.0) else 0.0
+        c_side_roll = 4.0 * (abs_roll ** 2)
 
         # B. Progressive height elevation (Anti-cheat: requires foot contact if elevated)
         if abs_roll > math.radians(45.0):
@@ -326,15 +326,15 @@ class AiNexStandupEnv(gym.Env):
         # F. Standing stability & success (strict criteria: BOTH feet planted, vertical upright)
         is_standing = bool(
             z_torso >= 0.190
-            and abs(pitch) < math.radians(12.0)
-            and abs_roll < math.radians(12.0)
-            and l_touch > 0.5
-            and r_touch > 0.5
+            and abs(pitch) < math.radians(14.0)
+            and abs_roll < math.radians(14.0)
+            and l_touch > 0.4
+            and r_touch > 0.4
         )
 
         if is_standing:
             self.standing_counter += 1
-            r_standing = 6.0 + 0.2 * min(self.standing_counter, 50)
+            r_standing = 8.0 + 0.3 * min(self.standing_counter, 50)
         else:
             self.standing_counter = max(0, self.standing_counter - 1)
             r_standing = 0.0
@@ -357,12 +357,21 @@ class AiNexStandupEnv(gym.Env):
         )
         self.prev_action = np.copy(action)
 
-        # Early success termination: if standing steadily for 25 steps (0.50 s)
-        is_success = bool(self.standing_counter >= 25)
+        # Early success termination: if standing steadily for 20 steps (0.40 s)
+        is_success = bool(self.standing_counter >= 20)
         if is_success:
-            reward += 10.0
+            reward += 15.0
 
-        terminated = is_success
+        # Fall termination: in crouch mode, terminate immediately if the robot falls
+        is_fall = bool(
+            self.initial_fall_mode == "crouch"
+            and self.step_count > 10
+            and (abs_roll > math.radians(35.0) or abs(pitch) > math.radians(40.0) or z_torso < 0.12)
+        )
+        if is_fall:
+            reward -= 5.0
+
+        terminated = bool(is_success or is_fall)
         truncated = bool(self.step_count >= self.max_episode_steps)
 
         info = {
