@@ -29,6 +29,12 @@ class AiNexTelemetryCallback(BaseCallback):
             "cost_esfuerzo": [],
             "cost_lateral": [],
             "cost_roll": [],
+            # Standup recovery telemetry
+            "is_standing": [],
+            "is_success": [],
+            "standing_counter": [],
+            "reward_height": [],
+            "reward_upright": [],
         }
 
     def _on_step(self) -> bool:
@@ -53,11 +59,21 @@ class LiveViewerCallback(BaseCallback):
     with automatic camera tracking of the robot base.
     """
 
-    def __init__(self, viewer: Any, env: Any, fps: int = 50, verbose: int = 0) -> None:
+    def __init__(
+        self,
+        viewer: Any,
+        env: Any,
+        fps: int = 50,
+        min_z: float = 0.08,
+        max_z: float = 0.35,
+        verbose: int = 0,
+    ) -> None:
         super().__init__(verbose)
         self.viewer = viewer
         self.env = env
         self.dt = 1.0 / max(1, fps)
+        self.min_z = float(min_z)
+        self.max_z = float(max_z)
 
     def _on_step(self) -> bool:
         if not self.viewer.is_running():
@@ -74,7 +90,7 @@ class LiveViewerCallback(BaseCallback):
 
             self.viewer.cam.lookat[0] = robot_x
             self.viewer.cam.lookat[1] = robot_y
-            self.viewer.cam.lookat[2] = min(0.32, max(0.16, robot_z))
+            self.viewer.cam.lookat[2] = min(self.max_z, max(self.min_z, robot_z))
         except Exception:
             pass
 

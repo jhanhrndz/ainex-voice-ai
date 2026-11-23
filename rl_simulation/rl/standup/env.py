@@ -4,8 +4,10 @@ AiNex Standup Environment (Humanoid Fall Recovery).
 Task 2: Auto-recuperación de caídas (Standup Recovery)
 - Recovers robot from prone (decúbito prono / boca abajo) and supine (decúbito supino / boca arriba).
 - Full 20-DOF active control (12 legs + 8 arms for pushing off the ground).
-- Observation space: IMU (roll, pitch, yaw), gyros, accels, joint states, contact forces.
-- Reward: Torso height elevation, upright vertical alignment, standing stability, energy penalty.
+- Dynamic joint limits enabling knees to tuck and arms to push against the floor.
+- Observation space: IMU (roll, pitch, yaw), gyros, accels, joint states, contact forces (52 dims).
+- Reward: Torso height elevation, upright vertical alignment, standing stability, foot grounding.
+- Early termination when standing upright steadily for 25 consecutive steps.
 """
 from __future__ import annotations
 
@@ -36,7 +38,7 @@ class AiNexStandupEnv(gym.Env):
     def __init__(
         self,
         scene_xml_path: Optional[str] = None,
-        max_episode_steps: int = 500,  # 10 seconds @ 50 Hz
+        max_episode_steps: int = 300,  # 6.0 seconds @ 50 Hz
         initial_fall_mode: str = "random",  # "prone", "supine", "random"
         render_mode: Optional[str] = None,
     ) -> None:
@@ -58,9 +60,9 @@ class AiNexStandupEnv(gym.Env):
         self.model = mujoco.MjModel.from_xml_path(str(self.scene_path))
         self.data = mujoco.MjData(self.model)
 
-        self.dt_sim = float(self.model.opt.timestep)
+        self.dt_sim = float(self.model.opt.timestep)  # 0.002 s
         self.n_substeps = 10
-        self.control_dt = self.dt_sim * self.n_substeps
+        self.control_dt = self.dt_sim * self.n_substeps  # 0.020 s
 
         # 2. Kinematics and Actuators
         self.adapter = PulseAdapter(profile="nelson_empirical")
@@ -82,7 +84,39 @@ class AiNexStandupEnv(gym.Env):
         )
         self.active_actuator_indices = np.arange(20, dtype=np.int32)
 
+        # Joint-specific action scale ranges (radians) around nominal posture:
+        # Legs: ankles (0.6 rad), pitch (1.0 rad), knees deep flex (1.9 rad), hips (1.4 rad)
+        # Arms: shoulders (2.0 rad to push floor), roll (1.0 rad), elbows (1.6 rad)
+        self.joint_action_ranges = np.array([
+            0.60,  # 01 l_ank_roll
+            0.60,  # 02 r_ank_roll
+            1.00,  # 03 l_ank_pitch
+            1.00,  # 04 r_ank_pitch
+            1.90,  # 05 l_knee (deep flexion for crouching/tucking)
+            1.90,  # 06 r_knee (deep flexion for crouching/tucking)
+            1.40,  # 07 l_hip_pitch
+            1.40,  # 08 r_hip_pitch
+            0.60,  # 09 l_hip_roll
+            0.60,  # 10 r_hip_roll
+            0.50,  # 11 l_hip_yaw
+            0.50,  # 12 r_hip_yaw
+            2.00,  # 13 l_sho_pitch (push off floor)
+            2.00,  # 14 r_sho_pitch (push off floor)
+            1.00,  # 15 l_sho_roll
+            1.00,  # 16 r_sho_roll
+            1.60,  # 17 l_el_pitch (elbow press)
+            1.60,  # 18 r_el_pitch (elbow press)
+            0.80,  # 19 l_el_yaw
+            0.80,  # 20 r_el_yaw
+        ], dtype=np.float32)
+
+        self.nominal_rads = np.array(
+            [self.adapter.pulse_to_rad(sid, self.nominal_pulses[sid]) for sid in self.active_servo_ids],
+            dtype=np.float32,
+        )
+
         self.base_link_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
+        self.floor_geom_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "floor")
         self.target_standing_height = 0.207
 
         # Sensor addresses in data.sensordata
@@ -103,15 +137,7 @@ class AiNexStandupEnv(gym.Env):
             dtype=np.float32,
         )
 
-        # Observation space: 55 dimensions
-        # - roll, pitch, yaw (3)
-        # - gyro (3), accel (3)
-        # - torso height (1)
-        # - joint angles relative (20)
-        # - joint velocities (20)
-        # - foot contacts (2)
-        # - prior action (20) -> or compact 3 (orientation)
-        # Compact 55-dim representation
+        # Observation space: 52 dimensions
         self.observation_space = spaces.Box(
             low=-50.0,
             high=50.0,
@@ -119,8 +145,14 @@ class AiNexStandupEnv(gym.Env):
             dtype=np.float32,
         )
 
+        # Action low-pass filter factor
+        self.filter_alpha = 0.60
+        self.filtered_action = np.zeros(20, dtype=np.float32)
+
         self.step_count = 0
+        self.standing_counter = 0
         self.prev_action = np.zeros(20, dtype=np.float32)
+        self._viewer = None
 
     def reset(
         self,
@@ -139,79 +171,119 @@ class AiNexStandupEnv(gym.Env):
         # Apply nominal resting posture to joints
         self.adapter.apply_pulses_to_mujoco(self.model, self.data, self.nominal_pulses, set_qpos=True, set_ctrl=True)
 
-        # Position robot lying on the floor
+        # Position robot lying on the floor without initial floor penetration
+        self.data.qpos[0] = 0.0
+        self.data.qpos[1] = 0.0
+        self.data.qpos[2] = 0.30  # Start elevated
+
         if mode == "prone":
             # Decúbito prono (boca abajo): pitch ~ -90 deg
-            self.data.qpos[0] = 0.0
-            self.data.qpos[1] = 0.0
-            self.data.qpos[2] = 0.065
-            # Quaternion for pitch = -pi/2
-            pitch_angle = -math.pi / 2.0 + self.np_random.uniform(-0.1, 0.1)
-            self.data.qpos[3] = math.cos(pitch_angle / 2.0)
-            self.data.qpos[4] = 0.0
-            self.data.qpos[5] = math.sin(pitch_angle / 2.0)
-            self.data.qpos[6] = 0.0
+            pitch_angle = -math.pi / 2.0 + self.np_random.uniform(-0.08, 0.08)
         else:
             # Decúbito supino (boca arriba): pitch ~ +90 deg
-            self.data.qpos[0] = 0.0
-            self.data.qpos[1] = 0.0
-            self.data.qpos[2] = 0.065
-            pitch_angle = math.pi / 2.0 + self.np_random.uniform(-0.1, 0.1)
-            self.data.qpos[3] = math.cos(pitch_angle / 2.0)
-            self.data.qpos[4] = 0.0
-            self.data.qpos[5] = math.sin(pitch_angle / 2.0)
-            self.data.qpos[6] = 0.0
+            pitch_angle = math.pi / 2.0 + self.np_random.uniform(-0.08, 0.08)
 
+        yaw_noise = self.np_random.uniform(-0.05, 0.05)
+        self.data.qpos[3] = math.cos(pitch_angle / 2.0)
+        self.data.qpos[4] = 0.0
+        self.data.qpos[5] = math.sin(pitch_angle / 2.0)
+        self.data.qpos[6] = math.sin(yaw_noise / 2.0)
+
+        # Compute lowest point among all robot collision geoms
+        mujoco.mj_forward(self.model, self.data)
+        lowest_z = 999.0
+        for gid in range(1, self.model.ngeom):
+            g_z = float(self.data.geom_xpos[gid, 2] - np.max(self.model.geom_size[gid]))
+            if g_z < lowest_z:
+                lowest_z = g_z
+
+        # Lower robot until lowest geom touches floor flush (z = 0.002)
+        self.data.qpos[2] -= (lowest_z - 0.002)
         self.data.qvel[:] = 0.0
         mujoco.mj_forward(self.model, self.data)
 
+        # Let physics settle onto floor for 5 substeps
+        for _ in range(5):
+            mujoco.mj_step(self.model, self.data)
+
         self.step_count = 0
+        self.standing_counter = 0
         self.prev_action = np.zeros(20, dtype=np.float32)
+        self.filtered_action[:] = 0.0
 
         obs = self._get_obs()
-        return obs, {"fall_mode": mode}
+        roll, pitch = float(obs[0]), float(obs[1])
+        return obs, {
+            "fall_mode": mode,
+            "torso_height": float(self.data.qpos[2]),
+            "pitch_deg": math.degrees(pitch),
+            "roll_deg": math.degrees(roll),
+        }
 
     def step(self, action: np.ndarray) -> Tuple[np.ndarray, float, bool, bool, Dict[str, Any]]:
         self.step_count += 1
         action = np.clip(action, -1.0, 1.0).astype(np.float32)
 
-        # Apply control action to 20 actuators
-        for i, sid in enumerate(self.active_servo_ids):
-            nominal_rad = self.adapter.pulse_to_rad(sid, self.nominal_pulses[sid])
-            target_rad = nominal_rad + 0.50 * action[i]
-            self.data.ctrl[i] = target_rad
+        # 1. Low-Pass Filter on actions to prevent jerky servo movements
+        self.filtered_action = self.filter_alpha * self.filtered_action + (1.0 - self.filter_alpha) * action
 
+        # 2. Apply control action scaled per joint range and clipped to valid actuator limits
+        for i, sid in enumerate(self.active_servo_ids):
+            target_rad = self.nominal_rads[i] + self.joint_action_ranges[i] * self.filtered_action[i]
+            ctrl_min, ctrl_max = self.model.actuator_ctrlrange[i]
+            self.data.ctrl[i] = np.clip(target_rad, ctrl_min, ctrl_max)
+
+        # 3. Step MuJoCo physics (10 substeps of 0.002s = 0.020s at 50 Hz)
         for _ in range(self.n_substeps):
             mujoco.mj_step(self.model, self.data)
 
+        # 4. State observations & orientation
         obs = self._get_obs()
         z_torso = float(self.data.qpos[2])
-        w, x, y, z = self.data.qpos[3:7]
+        roll, pitch = float(obs[0]), float(obs[1])
 
-        # Orientation
-        sinp = 2.0 * (w * y - z * x)
-        pitch = math.copysign(math.pi / 2.0, sinp) if abs(sinp) >= 1.0 else math.asin(sinp)
-        roll = math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
+        # 5. Multicriteria Standup Reward Shaping
+        # A. Progressive height elevation (base raising from 0.08 to 0.207 m)
+        height_progress = max(0.0, (z_torso - 0.08) / (self.target_standing_height - 0.08))
+        r_height = 4.0 * min(height_progress, 1.25)
 
-        # Reward shaping for standup:
-        # 1. Height elevation reward (encourages raising the base from 0.06 to 0.207)
-        r_height = 5.0 * max(0.0, (z_torso - 0.06) / (self.target_standing_height - 0.06))
+        # B. Upright vertical orientation reward (pitch -> 0, roll -> 0)
+        upright_factor = max(0.0, math.cos(pitch)) * max(0.0, math.cos(roll))
+        r_upright = 3.0 * (upright_factor ** 2) if z_torso > 0.15 else 0.5 * upright_factor
 
-        # 2. Upright posture reward
-        r_upright = 3.0 * max(0.0, math.cos(pitch)) * max(0.0, math.cos(roll)) if z_torso > 0.16 else 0.0
+        # C. Foot ground support reward
+        l_touch = float(obs[-2])
+        r_touch = float(obs[-1])
+        r_feet = 1.0 * (l_touch + r_touch) if z_torso > 0.16 else 0.0
 
-        # 3. Stable standing bonus
-        is_standing = bool(z_torso > 0.19 and abs(pitch) < 0.20 and abs(roll) < 0.20)
-        r_standing = 2.0 if is_standing else 0.0
+        # D. Standing stability & success
+        is_standing = bool(
+            z_torso >= 0.190
+            and abs(pitch) < math.radians(14.0)
+            and abs(roll) < math.radians(14.0)
+            and (l_touch > 0.5 or r_touch > 0.5)
+        )
 
-        # 4. Energy and smoothness penalties
-        c_effort = 0.005 * float(np.sum(action ** 2))
-        c_smoothness = 0.01 * float(np.sum((action - self.prev_action) ** 2))
+        if is_standing:
+            self.standing_counter += 1
+            r_standing = 3.0 + 0.1 * min(self.standing_counter, 50)
+        else:
+            self.standing_counter = max(0, self.standing_counter - 1)
+            r_standing = 0.0
 
-        reward = float(r_height + r_upright + r_standing - c_effort - c_smoothness)
+        # E. Effort and smoothness costs
+        c_effort = 0.003 * float(np.sum(action ** 2))
+        c_smoothness = 0.010 * float(np.sum((action - self.prev_action) ** 2))
+
+        reward = float(r_height + r_upright + r_feet + r_standing - c_effort - c_smoothness)
         self.prev_action = np.copy(action)
 
-        terminated = False
+        # Early success termination: if standing steadily for 25 steps (0.50 s)
+        is_success = bool(self.standing_counter >= 25)
+        if is_success:
+            reward += 10.0
+
+        terminated = is_success
         truncated = bool(self.step_count >= self.max_episode_steps)
 
         info = {
@@ -219,6 +291,10 @@ class AiNexStandupEnv(gym.Env):
             "pitch_deg": math.degrees(pitch),
             "roll_deg": math.degrees(roll),
             "is_standing": is_standing,
+            "is_success": is_success,
+            "standing_counter": self.standing_counter,
+            "reward_height": float(r_height),
+            "reward_upright": float(r_upright),
         }
         return obs, reward, terminated, truncated, info
 

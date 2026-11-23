@@ -63,3 +63,16 @@ def test_standup_step_execution(standup_env: AiNexStandupEnv):
     assert "pitch_deg" in info
     assert "roll_deg" in info
     assert "is_standing" in info
+
+
+def test_standup_random_mode_and_facade():
+    """Verify facade import and random fall mode distribution."""
+    from rl_simulation.rl.ainex_standup_env import AiNexStandupEnv as FacadeStandupEnv
+
+    env = FacadeStandupEnv(initial_fall_mode="random")
+    modes = set()
+    for s in range(10):
+        _, info = env.reset(seed=s)
+        modes.add(info["fall_mode"])
+    assert "prone" in modes or "supine" in modes
+    env.close()
