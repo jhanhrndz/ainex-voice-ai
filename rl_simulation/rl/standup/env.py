@@ -98,22 +98,21 @@ class AiNexStandupEnv(gym.Env):
                 raise ValueError(f"No actuator found driving joint {jname} (servo {sid})")
             self.servo_to_actuator_idx[i] = act_id
 
-        # Joint-specific action scale ranges (radians) around push-ready nominal posture:
-        # Legs: ankles (0.6 rad), pitch (1.0 rad), knees deep flex (1.9 rad), hips (1.4 rad)
-        # Arms: shoulders pitch (1.2 rad), roll (0.4 rad), elbow yaw (0.5 rad), elbow pitch (1.0 rad)
+        # Joint-specific action scale ranges (radians) around nominal posture:
+        # Constrain lateral ankle and hip roll to 0.20 rad to prevent rolling onto sides
         self.joint_action_ranges = np.array([
-            0.60,  # 01 l_ank_roll
-            0.60,  # 02 r_ank_roll
-            1.00,  # 03 l_ank_pitch
-            1.00,  # 04 r_ank_pitch
-            1.90,  # 05 l_knee (deep flexion for crouching/tucking)
-            1.90,  # 06 r_knee (deep flexion for crouching/tucking)
-            1.40,  # 07 l_hip_pitch
-            1.40,  # 08 r_hip_pitch
-            0.60,  # 09 l_hip_roll
-            0.60,  # 10 r_hip_roll
-            0.50,  # 11 l_hip_yaw
-            0.50,  # 12 r_hip_yaw
+            0.20,  # 01 l_ank_roll (constrained for lateral stability)
+            0.20,  # 02 r_ank_roll (constrained for lateral stability)
+            0.60,  # 03 l_ank_pitch
+            0.60,  # 04 r_ank_pitch
+            1.20,  # 05 l_knee
+            1.20,  # 06 r_knee
+            1.00,  # 07 l_hip_pitch
+            1.00,  # 08 r_hip_pitch
+            0.20,  # 09 l_hip_roll (constrained for lateral stability)
+            0.20,  # 10 r_hip_roll (constrained for lateral stability)
+            0.25,  # 11 l_hip_yaw
+            0.25,  # 12 r_hip_yaw
             1.20,  # 13 l_sho_pitch (centered for push-up)
             1.20,  # 14 r_sho_pitch (centered for push-up)
             0.40,  # 15 l_sho_roll (tucked under chest at natural width)
@@ -173,8 +172,8 @@ class AiNexStandupEnv(gym.Env):
             dtype=np.float32,
         )
 
-        # Action low-pass filter factor (0.35 = agile response without servo jerk)
-        self.filter_alpha = 0.35
+        # Action low-pass filter factor (0.60 = smooth, stable response without servo jerk)
+        self.filter_alpha = 0.60
         self.filtered_action = np.zeros(20, dtype=np.float32)
 
         self.step_count = 0
