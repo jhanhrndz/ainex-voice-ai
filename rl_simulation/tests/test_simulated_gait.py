@@ -22,10 +22,10 @@ import mujoco
 import numpy as np
 import pytest
 
-from sim_mujoco.bridge.simulated_gait import SimulatedGaitManager
-from sim_mujoco.core.pulse_adapter import PulseAdapter
-from sim_mujoco.core.servo_model import ServoActuatorModel
-from sim_mujoco.scripts.validate_twin import ASSETS_DIR, align_feet_to_floor, quat_to_rpy_deg
+from rl_simulation.bridge.simulated_gait import SimulatedGaitManager
+from rl_simulation.core.pulse_adapter import PulseAdapter
+from rl_simulation.core.servo_model import ServoActuatorModel
+from rl_simulation.scripts.validate_twin import ASSETS_DIR, align_feet_to_floor, quat_to_rpy_deg
 
 SCENE_XML_PATH = ASSETS_DIR / "scene.xml"
 

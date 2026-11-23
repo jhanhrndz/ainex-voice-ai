@@ -19,7 +19,7 @@ from typing import Generator
 import mujoco
 import pytest
 
-from sim_mujoco.bridge.interactive_voice_server import InteractiveVoiceSimulationServer
+from rl_simulation.bridge.interactive_voice_server import InteractiveVoiceSimulationServer
 
 
 @pytest.fixture
@@ -243,7 +243,7 @@ def test_level4_unrecognized_command_fail_safe(headless_server: InteractiveVoice
 # Test 7: Action completion restores active rest posture (elbows flexed, not straight)
 # -----------------------------------------------------------------------------
 def test_action_completion_restores_active_rest_pose(headless_server: InteractiveVoiceSimulationServer):
-    """Verify that after an action completes, arms return to active rest (flexed) rather than factory zero (180° straight)."""
+    """Verify that after an action completes, servos hold terminal action pose matching real robot."""
     server = headless_server
     port = server.port
 
@@ -251,7 +251,7 @@ def test_action_completion_restores_active_rest_pose(headless_server: Interactiv
         sock.settimeout(2.0)
         sock.connect(("127.0.0.1", port))
 
-        # Command short action or let's verify that completing schedule returns to base_pulses
+        # Command short action
         sock.sendall(b"saluda\n")
         time.sleep(0.3)
         assert server.status == "ACTION"
@@ -262,14 +262,8 @@ def test_action_completion_restores_active_rest_pose(headless_server: Interactiv
             time.sleep(0.1)
 
         assert server.status == "STANDBY"
-        # Verify elbows are at active rest flexion rather than factory zero (500)
-        rest_pulses = server._adapter_raw.get_pose_pulses(server.base_pose_name)
-        assert server._current_target_pulses[17] == rest_pulses[17]
-        assert server._current_target_pulses[18] == rest_pulses[18]
-        assert server._current_target_pulses[19] == rest_pulses[19]
-        assert server._current_target_pulses[20] == rest_pulses[20]
-        # In walk_ready, forearm bend servos (19, 20) are flexed forward at 40 / 960 (not straight at 500)
-        assert server._current_target_pulses[19] != 500
-        assert server._current_target_pulses[20] != 500
-        assert server._current_target_pulses[13] == rest_pulses[13]
-        assert server._current_target_pulses[14] == rest_pulses[14]
+        # In real robot, action holds its terminal pose (for greet.d6a: elbows at 500.0, shoulders at 835 / 165)
+        assert server._current_target_pulses[17] == 500.0
+        assert server._current_target_pulses[18] == 500.0
+        assert server._current_target_pulses[13] == 835.0
+        assert server._current_target_pulses[14] == 165.0

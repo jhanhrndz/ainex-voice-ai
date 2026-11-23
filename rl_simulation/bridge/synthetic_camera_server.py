@@ -167,8 +167,8 @@ class SyntheticCameraServer:
 
         # Model and data setup
         if model is None:
-            scene_xml = PROJECT_ROOT / "sim_mujoco" / "assets" / "scene.xml"
-            ainex_xml = PROJECT_ROOT / "sim_mujoco" / "assets" / "ainex.xml"
+            scene_xml = PROJECT_ROOT / "rl_simulation" / "assets" / "scene.xml"
+            ainex_xml = PROJECT_ROOT / "rl_simulation" / "assets" / "ainex.xml"
             if scene_xml.exists():
                 xml_path = str(scene_xml)
             elif ainex_xml.exists():

@@ -24,10 +24,10 @@ from typing import Any, Dict, List, Optional
 
 import mujoco
 
-from sim_mujoco.bridge.action_runner import ActionRunner
-from sim_mujoco.core.pulse_adapter import PulseAdapter
-from sim_mujoco.core.servo_model import ServoActuatorModel
-from sim_mujoco.scripts.validate_twin import align_feet_to_floor, quat_to_rpy_deg
+from rl_simulation.bridge.action_runner import ActionRunner
+from rl_simulation.core.pulse_adapter import PulseAdapter
+from rl_simulation.core.servo_model import ServoActuatorModel
+from rl_simulation.scripts.validate_twin import align_feet_to_floor, quat_to_rpy_deg
 
 ALLOWED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}
 

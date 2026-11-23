@@ -19,8 +19,8 @@ import pytest
 import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-CONFIG_PATH = PROJECT_ROOT / "sim_mujoco" / "config" / "simulation_backend.yaml"
-SCRIPT_PATH = PROJECT_ROOT / "sim_mujoco" / "scripts" / "run_voice_simulation.ps1"
+CONFIG_PATH = PROJECT_ROOT / "rl_simulation" / "config" / "simulation_backend.yaml"
+SCRIPT_PATH = PROJECT_ROOT / "rl_simulation" / "scripts" / "run_voice_simulation.ps1"
 
 
 def test_simulation_backend_yaml_exists_and_valid():

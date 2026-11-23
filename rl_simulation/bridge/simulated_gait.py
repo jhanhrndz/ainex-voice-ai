@@ -28,7 +28,7 @@ from __future__ import annotations
 import math
 from typing import Dict, Optional
 
-from sim_mujoco.core.pulse_adapter import PulseAdapter
+from rl_simulation.core.pulse_adapter import PulseAdapter
 
 
 class SimulatedGaitManager:

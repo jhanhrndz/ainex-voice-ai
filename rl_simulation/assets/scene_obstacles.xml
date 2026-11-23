@@ -1,0 +1,92 @@
+<mujoco model="ainex_obstacles_scene">
+  <include file="ainex.xml"/>
+
+  <statistic center="0 0 0.3" extent="2.0"/>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.22 0.28 0.36" rgb2="0.06 0.08 0.12" width="512" height="3072"/>
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.18 0.21 0.26" rgb2="0.13 0.15 0.19"
+             markrgb="0.32 0.36 0.42" width="300" height="300"/>
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="10 10" reflectance="0.10"/>
+
+    <!-- Obstacle Materials -->
+    <material name="wood" rgba="0.60 0.42 0.26 1.0" specular="0.3" shininess="0.2"/>
+    <material name="metal_chrome" rgba="0.75 0.75 0.80 1.0" specular="0.8" shininess="0.8"/>
+    <material name="shoe_leather" rgba="0.15 0.15 0.18 1.0" specular="0.4" shininess="0.3"/>
+    <material name="cardboard" rgba="0.72 0.58 0.38 1.0" specular="0.1" shininess="0.1"/>
+    <material name="plastic_bin" rgba="0.20 0.45 0.65 1.0" specular="0.5" shininess="0.4"/>
+    <material name="arena_wall" rgba="0.30 0.34 0.40 0.8"/>
+  </asset>
+
+  <worldbody>
+    <!-- Lighting -->
+    <light pos="1.5 -1.5 2.5" dir="-0.5 0.5 -1.0" directional="true" castshadow="true" diffuse="0.8 0.8 0.8"/>
+    <light pos="-1.5 1.5 2.2" dir="0.5 -0.5 -1.0" directional="false" castshadow="false" diffuse="0.4 0.4 0.5"/>
+
+    <!-- Floor (5m x 5m arena) -->
+    <geom name="floor" size="3.0 3.0 0.05" type="plane" material="groundplane" condim="3" friction="1.0 0.02 0.001"/>
+
+    <!-- Low Visual Perimeter Boundaries -->
+    <geom name="wall_north" type="box" size="3.0 0.04 0.10" pos="0 3.0 0.10" material="arena_wall"/>
+    <geom name="wall_south" type="box" size="3.0 0.04 0.10" pos="0 -3.0 0.10" material="arena_wall"/>
+    <geom name="wall_east"  type="box" size="0.04 3.0 0.10" pos="3.0 0 0.10" material="arena_wall"/>
+    <geom name="wall_west"  type="box" size="0.04 3.0 0.10" pos="-3.0 0 0.10" material="arena_wall"/>
+
+    <!-- =================================================================== -->
+    <!-- OBSTACLES: SILLAS, MESAS, PIES DE PERSONAS, CAJAS Y PAPELERAS      -->
+    <!-- All obstacles are configured as mocap bodies for procedural        -->
+    <!-- repositioning and collision physics during RL training.            -->
+    <!-- =================================================================== -->
+
+    <!-- 1. MESA (Table): Top at 0.72m, 4 Legs (r=0.025m, h=0.72m) -->
+    <!-- Robot (0.40m) can walk underneath, but must avoid the 4 legs -->
+    <body name="obs_table" mocap="true" pos="1.20 0.30 0">
+      <!-- Tabletop -->
+      <geom name="geom_table_top" type="box" size="0.45 0.35 0.02" pos="0 0 0.72" material="wood"/>
+      <!-- 4 Legs -->
+      <geom name="geom_table_leg_fl" type="cylinder" size="0.022 0.35" pos=" 0.38  0.28 0.35" material="wood"/>
+      <geom name="geom_table_leg_fr" type="cylinder" size="0.022 0.35" pos=" 0.38 -0.28 0.35" material="wood"/>
+      <geom name="geom_table_leg_bl" type="cylinder" size="0.022 0.35" pos="-0.38  0.28 0.35" material="wood"/>
+      <geom name="geom_table_leg_br" type="cylinder" size="0.022 0.35" pos="-0.38 -0.28 0.35" material="wood"/>
+    </body>
+
+    <!-- 2. SILLA (Chair): Seat at 0.44m, 4 thin legs (r=0.016m), Backrest -->
+    <body name="obs_chair" mocap="true" pos="0.80 -0.50 0">
+      <!-- Seat -->
+      <geom name="geom_chair_seat" type="box" size="0.19 0.19 0.015" pos="0 0 0.44" material="wood"/>
+      <!-- Backrest -->
+      <geom name="geom_chair_back" type="box" size="0.015 0.19 0.18" pos="-0.175 0 0.62" material="wood"/>
+      <!-- 4 Legs -->
+      <geom name="geom_chair_leg_fl" type="cylinder" size="0.016 0.22" pos=" 0.16  0.16 0.22" material="metal_chrome"/>
+      <geom name="geom_chair_leg_fr" type="cylinder" size="0.016 0.22" pos=" 0.16 -0.16 0.22" material="metal_chrome"/>
+      <geom name="geom_chair_leg_bl" type="cylinder" size="0.016 0.22" pos="-0.16  0.16 0.22" material="metal_chrome"/>
+      <geom name="geom_chair_leg_br" type="cylinder" size="0.016 0.22" pos="-0.16 -0.16 0.22" material="metal_chrome"/>
+    </body>
+
+    <!-- 3. PIES / CALZADO HUMANO (Human Shoes on Floor: Length 27cm, Width 9cm, Height 8cm) -->
+    <body name="obs_human_foot_left" mocap="true" pos="0.55 0.14 0.04">
+      <geom name="geom_foot_l_sole" type="box" size="0.135 0.045 0.04" material="shoe_leather"/>
+      <geom name="geom_foot_l_toe"  type="cylinder" size="0.045 0.04" pos="0.135 0 0" material="shoe_leather"/>
+    </body>
+
+    <body name="obs_human_foot_right" mocap="true" pos="0.55 -0.12 0.04">
+      <geom name="geom_foot_r_sole" type="box" size="0.135 0.045 0.04" material="shoe_leather"/>
+      <geom name="geom_foot_r_toe"  type="cylinder" size="0.045 0.04" pos="0.135 0 0" material="shoe_leather"/>
+    </body>
+
+    <!-- 4. CAJA DE CARTON EN EL PISO (Cardboard Box: 20cm x 18cm x 14cm) -->
+    <body name="obs_box" mocap="true" pos="1.50 -0.20 0.07">
+      <geom name="geom_box" type="box" size="0.10 0.09 0.07" material="cardboard"/>
+    </body>
+
+    <!-- 5. PAPELERA CILINDRICA (Wastebasket: r=11cm, h=26cm) -->
+    <body name="obs_bin" mocap="true" pos="1.80 0.40 0.13">
+      <geom name="geom_bin" type="cylinder" size="0.11 0.13" material="plastic_bin"/>
+    </body>
+
+    <!-- TARGET GOAL VISUAL MARKER (Green Transparent Sphere for Navigation Target) -->
+    <body name="nav_target" mocap="true" pos="2.20 0.0 0.10">
+      <geom name="geom_nav_target" type="sphere" size="0.06" rgba="0.1 0.9 0.2 0.6" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+</mujoco>

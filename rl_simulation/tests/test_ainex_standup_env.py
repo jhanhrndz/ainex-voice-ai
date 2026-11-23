@@ -1,0 +1,65 @@
+"""
+Tests for Task 2 / Humanoid Standup: AiNexStandupEnv Custom Gymnasium Environment.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from gymnasium.utils.env_checker import check_env
+
+from rl_simulation.rl.standup.env import AiNexStandupEnv
+
+
+@pytest.fixture
+def standup_env() -> AiNexStandupEnv:
+    env = AiNexStandupEnv(initial_fall_mode="prone")
+    yield env
+    env.close()
+
+
+def test_standup_gymnasium_compliance(standup_env: AiNexStandupEnv):
+    """Certify Gymnasium compliance for AiNexStandupEnv via check_env."""
+    check_env(standup_env.unwrapped)
+
+
+def test_standup_spaces(standup_env: AiNexStandupEnv):
+    """Verify action space is Box(20,) and observation space is Box(52,)."""
+    assert standup_env.action_space.shape == (20,)
+    assert standup_env.action_space.dtype == np.float32
+    assert standup_env.observation_space.shape == (52,)
+    assert standup_env.observation_space.dtype == np.float32
+
+
+def test_standup_reset_prone_and_supine():
+    """Verify reset correctly initializes prone and supine fall orientations."""
+    env_prone = AiNexStandupEnv(initial_fall_mode="prone")
+    obs_p, info_p = env_prone.reset(seed=123)
+    assert info_p["fall_mode"] == "prone"
+    assert obs_p.shape == (52,)
+    # Pitch should be negative (lying face down)
+    assert float(obs_p[1]) < -0.5
+    env_prone.close()
+
+    env_supine = AiNexStandupEnv(initial_fall_mode="supine")
+    obs_s, info_s = env_supine.reset(seed=456)
+    assert info_s["fall_mode"] == "supine"
+    assert obs_s.shape == (52,)
+    # Pitch should be positive (lying face up)
+    assert float(obs_s[1]) > 0.5
+    env_supine.close()
+
+
+def test_standup_step_execution(standup_env: AiNexStandupEnv):
+    """Verify stepping with valid actions produces expected observations and rewards."""
+    standup_env.reset(seed=42)
+    zero_action = np.zeros(20, dtype=np.float32)
+    obs, reward, terminated, truncated, info = standup_env.step(zero_action)
+
+    assert obs.shape == (52,)
+    assert isinstance(reward, float)
+    assert not terminated
+    assert not truncated
+    assert "torso_height" in info
+    assert "pitch_deg" in info
+    assert "roll_deg" in info
+    assert "is_standing" in info

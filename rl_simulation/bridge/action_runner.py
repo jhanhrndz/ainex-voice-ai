@@ -26,16 +26,20 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 import mujoco
 import numpy as np
 
-from sim_mujoco.core.pulse_adapter import PulseAdapter
-from sim_mujoco.core.servo_model import ServoActuatorModel
-from sim_mujoco.scripts.validate_twin import (
+from rl_simulation.core.pulse_adapter import PulseAdapter
+from rl_simulation.core.servo_model import ServoActuatorModel
+from rl_simulation.scripts.validate_twin import (
     align_feet_to_floor,
     count_contacts,
     quat_to_rpy_deg,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-CUSTOM_ACTIONS_DIR = PROJECT_ROOT / "robot_embedded" / "custom_actions"
+CUSTOM_ACTIONS_DIR = (
+    PROJECT_ROOT / "voice_system" / "robot_embedded" / "custom_actions"
+    if (PROJECT_ROOT / "voice_system" / "robot_embedded" / "custom_actions").exists()
+    else PROJECT_ROOT / "robot_embedded" / "custom_actions"
+)
 D6A_ACTIONS_DIR = Path(__file__).resolve().parent.parent / "assets" / "action_groups"
 
 

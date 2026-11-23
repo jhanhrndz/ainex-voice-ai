@@ -10,6 +10,7 @@ opencv-python==5.0.0.93
 
 # Frameworks de Aprendizaje por Refuerzo (Fase de Entrenamiento)
 gymnasium==1.4.0
+imageio>=2.38.0
 stable-baselines3>=2.5.0
 tensorboard>=2.15.0
 optuna>=3.6.0

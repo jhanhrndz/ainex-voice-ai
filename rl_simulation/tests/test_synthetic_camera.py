@@ -28,11 +28,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-PC_CLIENT_DIR = REPO_ROOT / "pc_client"
+PC_CLIENT_DIR = REPO_ROOT / "voice_system" / "pc_client"
 if str(PC_CLIENT_DIR) not in sys.path:
     sys.path.insert(0, str(PC_CLIENT_DIR))
 
-from sim_mujoco.bridge.synthetic_camera_server import SyntheticCameraServer
+from rl_simulation.bridge.synthetic_camera_server import SyntheticCameraServer
 from robot.vision import RobotVision
 
 
@@ -195,7 +195,7 @@ def test_context_manager_lifecycle():
 # -----------------------------------------------------------------------------
 def test_camera_reflects_head_joint_movement():
     """Verify changing head pan/tilt joint modifies the camera rendered image."""
-    xml_path = str(REPO_ROOT / "sim_mujoco" / "assets" / "scene.xml")
+    xml_path = str(REPO_ROOT / "rl_simulation" / "assets" / "scene.xml")
     m = mujoco.MjModel.from_xml_path(xml_path)
     d = mujoco.MjData(m)
     mujoco.mj_forward(m, d)
@@ -229,7 +229,7 @@ def test_camera_reflects_head_joint_movement():
 # -----------------------------------------------------------------------------
 def test_interactive_voice_server_with_camera():
     """Verify InteractiveVoiceSimulationServer can instantiate and manage SyntheticCameraServer."""
-    from sim_mujoco.bridge.interactive_voice_server import InteractiveVoiceSimulationServer
+    from rl_simulation.bridge.interactive_voice_server import InteractiveVoiceSimulationServer
 
     server = InteractiveVoiceSimulationServer(
         host="127.0.0.1",

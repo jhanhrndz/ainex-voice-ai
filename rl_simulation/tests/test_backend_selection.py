@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-PC_CLIENT_DIR = REPO_ROOT / "pc_client"
+PC_CLIENT_DIR = REPO_ROOT / "voice_system" / "pc_client"
 if str(PC_CLIENT_DIR) not in sys.path:
     sys.path.insert(0, str(PC_CLIENT_DIR))
 

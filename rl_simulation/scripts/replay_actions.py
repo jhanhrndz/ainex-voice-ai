@@ -28,8 +28,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from sim_mujoco.bridge.action_runner import ActionRunner
-from sim_mujoco.bridge.tcp_mock_server import LocalMuJoCoTCPServer
+from rl_simulation.bridge.action_runner import ActionRunner
+from rl_simulation.bridge.tcp_mock_server import LocalMuJoCoTCPServer
 
 LOGS_DIR = Path(__file__).resolve().parent.parent / "logs"
 

@@ -57,7 +57,7 @@ Write-Host "     AiNex Nelson - MuJoCo Digital Twin Voice Simulation Launcher   
 Write-Host "====================================================================" -ForegroundColor Cyan
 
 # 1. Resolve Python executable
-$VirtualEnvPython = Join-Path $ProjectRoot "sim_mujoco\.venv\Scripts\python.exe"
+$VirtualEnvPython = Join-Path $ProjectRoot "rl_simulation\.venv\Scripts\python.exe"
 if (Test-Path $VirtualEnvPython) {
     $PythonExe = $VirtualEnvPython
     Write-Host "[SETUP] Using virtual environment Python: $PythonExe" -ForegroundColor Green
@@ -67,7 +67,7 @@ if (Test-Path $VirtualEnvPython) {
         $PythonExe = $SysPython.Source
         Write-Host "[SETUP] Virtual environment not found; falling back to system Python: $PythonExe" -ForegroundColor Yellow
     } else {
-        Write-Error "[ERROR] Python executable not found. Please create the virtual environment in sim_mujoco/.venv."
+        Write-Error "[ERROR] Python executable not found. Please create the virtual environment in rl_simulation/.venv."
         exit 1
     }
 }
@@ -82,7 +82,7 @@ if (-not $NoCamera) {
 }
 
 # Build server arguments
-$ServerScript = Join-Path $ProjectRoot "sim_mujoco\bridge\interactive_voice_server.py"
+$ServerScript = Join-Path $ProjectRoot "rl_simulation\bridge\interactive_voice_server.py"
 $ServerArgs = @(
     "`"$ServerScript`"",
     "--host", "127.0.0.1",
@@ -179,8 +179,8 @@ try {
             Start-Sleep -Seconds 1
         }
     } else {
-        $ClientScript = Join-Path $ProjectRoot "pc_client\main.py"
-        Write-Host "`n[RUN] Starting Voice AI Client: pc_client/main.py..." -ForegroundColor Cyan
+        $ClientScript = Join-Path $ProjectRoot "voice_system\pc_client\main.py"
+        Write-Host "`n[RUN] Starting Voice AI Client: voice_system/pc_client/main.py..." -ForegroundColor Cyan
         Write-Host "====================================================================" -ForegroundColor Cyan
         & $PythonExe $ClientScript
     }

@@ -21,10 +21,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from sim_mujoco.bridge.action_runner import ActionRunner
-from sim_mujoco.core.pulse_adapter import PulseAdapter
-from sim_mujoco.core.servo_model import ServoActuatorModel
-from sim_mujoco.scripts.validate_twin import align_feet_to_floor
+from rl_simulation.bridge.action_runner import ActionRunner
+from rl_simulation.core.pulse_adapter import PulseAdapter
+from rl_simulation.core.servo_model import ServoActuatorModel
+from rl_simulation.scripts.validate_twin import align_feet_to_floor
 
 
 def main() -> None:

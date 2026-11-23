@@ -1,0 +1,87 @@
+"""
+Common callbacks and utilities for Stable-Baselines3 training across AiNex RL tasks.
+"""
+from __future__ import annotations
+
+import time
+from typing import Dict, List, Optional, Any
+import numpy as np
+from stable_baselines3.common.callbacks import BaseCallback
+import mujoco
+
+
+class AiNexTelemetryCallback(BaseCallback):
+    """
+    Callback that logs fine-grained telemetry from environment info dictionaries
+    into TensorBoard rollouts.
+    """
+
+    def __init__(self, verbose: int = 0) -> None:
+        super().__init__(verbose)
+        self.episode_metrics: Dict[str, List[float]] = {
+            "forward_velocity": [],
+            "torso_height": [],
+            "pitch_deg": [],
+            "roll_deg": [],
+            "reward_progreso": [],
+            "reward_postura": [],
+            "cost_suavidad": [],
+            "cost_esfuerzo": [],
+            "cost_lateral": [],
+            "cost_roll": [],
+        }
+
+    def _on_step(self) -> bool:
+        infos = self.locals.get("infos", [])
+        for info in infos:
+            for k in self.episode_metrics.keys():
+                if k in info:
+                    self.episode_metrics[k].append(float(info[k]))
+        return True
+
+    def _on_rollout_end(self) -> None:
+        for k, vals in self.episode_metrics.items():
+            if len(vals) > 0:
+                mean_val = float(np.mean(vals))
+                self.logger.record(f"telemetry/{k}", mean_val)
+                vals.clear()
+
+
+class LiveViewerCallback(BaseCallback):
+    """
+    Callback that synchronizes MuJoCo passive 3D viewer during training rollouts
+    with automatic camera tracking of the robot base.
+    """
+
+    def __init__(self, viewer: Any, env: Any, fps: int = 50, verbose: int = 0) -> None:
+        super().__init__(verbose)
+        self.viewer = viewer
+        self.env = env
+        self.dt = 1.0 / max(1, fps)
+
+    def _on_step(self) -> bool:
+        if not self.viewer.is_running():
+            print("\n[INFO] Visor interactivo cerrado por el usuario. Deteniendo entrenamiento.")
+            return False
+
+        t0 = time.perf_counter()
+
+        # Update camera tracking
+        try:
+            robot_x = float(self.env.data.qpos[0])
+            robot_y = float(self.env.data.qpos[1])
+            robot_z = float(self.env.data.qpos[2])
+
+            self.viewer.cam.lookat[0] = robot_x
+            self.viewer.cam.lookat[1] = robot_y
+            self.viewer.cam.lookat[2] = min(0.32, max(0.16, robot_z))
+        except Exception:
+            pass
+
+        self.viewer.sync()
+
+        elapsed = time.perf_counter() - t0
+        if elapsed < self.dt:
+            time.sleep(self.dt - elapsed)
+
+        return True

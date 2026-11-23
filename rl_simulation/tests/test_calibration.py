@@ -22,8 +22,8 @@ import mujoco
 import numpy as np
 import pytest
 
-from sim_mujoco.core.pulse_adapter import PulseAdapter
-from sim_mujoco.core.servo_model import ServoActuatorModel, SimulatedUARTServoBus
+from rl_simulation.core.pulse_adapter import PulseAdapter
+from rl_simulation.core.servo_model import ServoActuatorModel, SimulatedUARTServoBus
 
 SCENE_XML_PATH = Path(__file__).resolve().parent.parent / "assets" / "scene.xml"
 

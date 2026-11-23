@@ -28,9 +28,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-PC_CLIENT_DIR = REPO_ROOT / "pc_client"
+PC_CLIENT_DIR = REPO_ROOT / "voice_system" / "pc_client"
 if str(PC_CLIENT_DIR) not in sys.path:
     sys.path.insert(0, str(PC_CLIENT_DIR))
+
+VOICE_SYSTEM_DIR = REPO_ROOT / "voice_system"
+if str(VOICE_SYSTEM_DIR) not in sys.path:
+    sys.path.insert(0, str(VOICE_SYSTEM_DIR))
 
 # Enforce simulation mode
 os.environ["ROBOT_BACKEND"] = "simulation"
@@ -38,7 +42,7 @@ os.environ["ROBOT_BACKEND"] = "simulation"
 import pc_client.config.settings as settings
 importlib.reload(settings)
 
-from sim_mujoco.scripts.test_voice_integration import (
+from rl_simulation.scripts.test_voice_integration import (
     AcceptanceTester,
     CheckResult,
     format_ascii_table,

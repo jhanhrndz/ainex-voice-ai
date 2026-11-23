@@ -46,11 +46,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from sim_mujoco.bridge.action_runner import ActionRunner
-from sim_mujoco.bridge.simulated_gait import SimulatedGaitManager
-from sim_mujoco.core.pulse_adapter import PulseAdapter
-from sim_mujoco.core.servo_model import ServoActuatorModel
-from sim_mujoco.scripts.validate_twin import ASSETS_DIR, align_feet_to_floor, quat_to_rpy_deg
+from rl_simulation.bridge.action_runner import ActionRunner
+from rl_simulation.bridge.simulated_gait import SimulatedGaitManager
+from rl_simulation.core.pulse_adapter import PulseAdapter
+from rl_simulation.core.servo_model import ServoActuatorModel
+from rl_simulation.scripts.validate_twin import ASSETS_DIR, align_feet_to_floor, quat_to_rpy_deg
 
 logger = logging.getLogger("InteractiveVoiceServer")
 logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(asctime)s %(message)s")
@@ -122,7 +122,11 @@ class InteractiveVoiceSimulationServer:
 
         # Assets & paths
         self.scene_xml_path = Path(scene_xml_path or (ASSETS_DIR / "scene.xml"))
-        self.custom_actions_dir = PROJECT_ROOT / "robot_embedded" / "custom_actions"
+        self.custom_actions_dir = (
+            PROJECT_ROOT / "voice_system" / "robot_embedded" / "custom_actions"
+            if (PROJECT_ROOT / "voice_system" / "robot_embedded" / "custom_actions").exists()
+            else PROJECT_ROOT / "robot_embedded" / "custom_actions"
+        )
         self.factory_actions_dir = ASSETS_DIR / "action_groups"
 
         # MuJoCo Physics Model and Adapters
@@ -157,7 +161,7 @@ class InteractiveVoiceSimulationServer:
         # Synthetic Camera Server
         self.camera_server: Optional[Any] = None
         if self.with_camera:
-            from sim_mujoco.bridge.synthetic_camera_server import SyntheticCameraServer
+            from rl_simulation.bridge.synthetic_camera_server import SyntheticCameraServer
             self.camera_server = SyntheticCameraServer(
                 model=self._model,
                 data=self._data,
@@ -553,52 +557,14 @@ class InteractiveVoiceSimulationServer:
                     self._servo_model.command_pulses(cmd_dict)
                     self._schedule_step_idx += 1
                 else:
-                    # Trajectory execution finished
-                    base_adap = self.base_adapter
-                    base_pulses = base_adap.get_pose_pulses(self.base_pose_name)
-                    base_pulses[23] = float(self._current_head_pulses[23])
-                    base_pulses[24] = float(self._current_head_pulses[24])
-
-                    # Check if smooth transition schedule is required to return to base pose
-                    cur_pulses = base_adap.extract_pulses_from_mujoco(
-                        self._model, self._data, quantize=False
-                    )
-                    max_diff = max(
-                        abs(cur_pulses[sid] - base_pulses[sid]) for sid in range(1, 25)
-                    )
-
-                    if max_diff > 15.0 and self._robot_status == "ACTION":
-                        logger.info(
-                            "Action trajectory ended with max joint delta %.1f ticks; "
-                            "running smooth return to %s (0.35s)",
-                            max_diff,
-                            self.base_pose_name,
-                        )
-                        settle_steps = max(2, int(round(0.35 / self.dt)))
-                        alphas = np.linspace(0.0, 1.0, settle_steps)
-                        smooth_sched = np.zeros((settle_steps, 24), dtype=np.float64)
-                        for sid in range(1, 25):
-                            p0 = float(cur_pulses[sid])
-                            p1 = float(base_pulses[sid])
-                            smooth_sched[:, sid - 1] = p0 + alphas * (p1 - p0)
-
-                        self._active_schedule = smooth_sched
-                        self._schedule_step_idx = 0
-                        self._active_profile = base_adap.profile_name
-                        self._servo_model.adapter = base_adap
-                    else:
-                        logger.info("Action trajectory completed; returning to STANDBY")
-                        self._active_schedule = None
-                        self._schedule_step_idx = 0
-                        self._robot_status = "STANDBY"
-                        self._gait_manager.enable()
-                        self._active_profile = base_adap.profile_name
-                        self._servo_model.adapter = base_adap
-                        self._servo_model.reset_from_data(self._data)
-                        self._current_target_pulses = {
-                            sid: float(p) for sid, p in base_pulses.items()
-                        }
-                        self._servo_model.command_pulses(self._current_target_pulses)
+                    # Trajectory execution finished; hold the terminal pose (matching physical robot)
+                    logger.info("Action trajectory completed; holding terminal pose in STANDBY")
+                    self._active_schedule = None
+                    self._schedule_step_idx = 0
+                    self._robot_status = "STANDBY"
+                    self._current_target_pulses[23] = float(self._current_head_pulses[23])
+                    self._current_target_pulses[24] = float(self._current_head_pulses[24])
+                    self._servo_model.command_pulses(self._current_target_pulses)
 
             elif self._robot_status == "WALKING" or self._gait_manager.is_walking:
                 if self._walking_timer > 0.0:
