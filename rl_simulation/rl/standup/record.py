@@ -115,7 +115,7 @@ def main() -> None:
         default=None,
         help="Optional output MP4 path",
     )
-    parser.add_argument("--fall-mode", type=str, default="prone", choices=["prone", "supine"])
+    parser.add_argument("--fall-mode", type=str, default="prone", choices=["prone", "crouch", "supine"])
     parser.add_argument("--max-steps", type=int, default=250)
     parser.add_argument("--fps", type=int, default=25)
     args = parser.parse_args()

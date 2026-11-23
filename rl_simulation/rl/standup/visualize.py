@@ -47,7 +47,7 @@ def parse_args() -> argparse.Namespace:
         "--fall-mode",
         type=str,
         default="random",
-        choices=["prone", "supine", "random"],
+        choices=["prone", "crouch", "supine", "random"],
         help="Initial fall mode to visualize",
     )
     parser.add_argument("--episodes", type=int, default=5, help="Number of episodes to display")

@@ -126,6 +126,12 @@ def main() -> None:
         help="Path to VecNormalize statistics",
     )
     parser.add_argument("--episodes", type=int, default=5, help="Number of test episodes per mode")
+    parser.add_argument(
+        "--modes",
+        nargs="+",
+        default=["crouch", "prone", "supine"],
+        help="Fall modes to evaluate (e.g. crouch prone supine)",
+    )
     parser.add_argument("--stochastic", action="store_true", help="Use stochastic actions instead of deterministic")
     args = parser.parse_args()
 
@@ -149,7 +155,7 @@ def main() -> None:
     dummy_env.close()
 
     results = []
-    for mode in ["prone", "supine"]:
+    for mode in args.modes:
         res = evaluate_mode(
             model=model,
             vec_norm_file=norm_path,

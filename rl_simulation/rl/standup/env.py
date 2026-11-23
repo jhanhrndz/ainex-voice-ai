@@ -39,7 +39,7 @@ class AiNexStandupEnv(gym.Env):
         self,
         scene_xml_path: Optional[str] = None,
         max_episode_steps: int = 300,  # 6.0 seconds @ 50 Hz
-        initial_fall_mode: str = "prone",  # "prone", "supine", "random" (Prone first in curriculum)
+        initial_fall_mode: str = "prone",  # "prone", "crouch", "supine", "random"
         render_mode: Optional[str] = None,
     ) -> None:
         super().__init__()
@@ -194,32 +194,48 @@ class AiNexStandupEnv(gym.Env):
         # Determine fall mode
         mode = self.initial_fall_mode
         if mode == "random":
-            mode = "prone" if self.np_random.random() < 0.5 else "supine"
+            mode = "crouch" if self.np_random.random() < 0.5 else "prone"
 
-        # Apply nominal resting posture to joints
-        self.adapter.apply_pulses_to_mujoco(self.model, self.data, self.nominal_pulses, set_qpos=True, set_ctrl=True)
-
-        # Apply standup push posture to arms in qpos and ctrl (palms in front of chest ready to press)
-        for i, sid in enumerate(self.active_servo_ids):
-            if sid > 12:
-                qpos_idx = self.active_qpos_indices[i]
-                act_idx = self.servo_to_actuator_idx[i]
-                self.data.qpos[qpos_idx] = self.nominal_rads[i]
-                self.data.ctrl[act_idx] = self.nominal_rads[i]
-
-        # Position robot lying on the floor without initial floor penetration
-        self.data.qpos[0] = 0.0
-        self.data.qpos[1] = 0.0
-        self.data.qpos[2] = 0.30  # Start elevated
-
-        if mode == "prone":
-            # Decúbito prono (boca abajo): pitch ~ -90 deg
-            pitch_angle = -math.pi / 2.0 + self.np_random.uniform(-0.08, 0.08)
+        # Initialize joint pulses based on posture mode
+        init_pulses = dict(self.nominal_pulses)
+        if mode == "crouch":
+            # Cuclillas: knees bent, hips flexed forward, ankles pitched, feet flat
+            init_pulses[3] = 700  # l_ank_pitch
+            init_pulses[4] = 300  # r_ank_pitch
+            init_pulses[5] = 700  # l_knee
+            init_pulses[6] = 300  # r_knee
+            init_pulses[7] = 300  # l_hip_pitch
+            init_pulses[8] = 700  # r_hip_pitch
+            pitch_angle = self.np_random.uniform(-0.03, 0.03)
+            yaw_noise = self.np_random.uniform(-0.03, 0.03)
+        elif mode == "prone":
+            # Decúbito prono con recogida cuadrupédica (Hiwonder lie_to_stand.d6a fase 1)
+            init_pulses[3] = 830  # l_ank_pitch
+            init_pulses[4] = 170  # r_ank_pitch
+            init_pulses[5] = 740  # l_knee
+            init_pulses[6] = 260  # r_knee
+            init_pulses[7] = 120  # l_hip_pitch
+            init_pulses[8] = 880  # r_hip_pitch
+            init_pulses[13] = 700 # l_sho_pitch
+            init_pulses[14] = 300 # r_sho_pitch
+            init_pulses[15] = 200 # l_sho_roll
+            init_pulses[16] = 800 # r_sho_roll
+            init_pulses[17] = 300 # l_el_pitch
+            init_pulses[18] = 700 # r_el_pitch
+            pitch_angle = -math.radians(45.0) + self.np_random.uniform(-0.05, 0.05)
+            yaw_noise = self.np_random.uniform(-0.05, 0.05)
         else:
             # Decúbito supino (boca arriba): pitch ~ +90 deg
             pitch_angle = math.pi / 2.0 + self.np_random.uniform(-0.08, 0.08)
+            yaw_noise = self.np_random.uniform(-0.05, 0.05)
 
-        yaw_noise = self.np_random.uniform(-0.05, 0.05)
+        # Apply posture to joints
+        self.adapter.apply_pulses_to_mujoco(self.model, self.data, init_pulses, set_qpos=True, set_ctrl=True)
+
+        # Position robot lying/crouching on the floor without initial floor penetration
+        self.data.qpos[0] = 0.0
+        self.data.qpos[1] = 0.0
+        self.data.qpos[2] = 0.30  # Start elevated
         self.data.qpos[3] = math.cos(pitch_angle / 2.0)
         self.data.qpos[4] = 0.0
         self.data.qpos[5] = math.sin(pitch_angle / 2.0)
@@ -299,7 +315,7 @@ class AiNexStandupEnv(gym.Env):
 
         # C. Upright vertical orientation reward (pitch -> 0, roll -> 0)
         upright_factor = max(0.0, math.cos(pitch)) * max(0.0, math.cos(roll))
-        r_upright = 3.0 * (upright_factor ** 2) if (z_torso > 0.14 and abs_roll < math.radians(30.0)) else 0.5 * upright_factor
+        r_upright = 4.0 * (upright_factor ** 3) if (z_torso > 0.14 and abs_roll < math.radians(25.0)) else 0.0
 
         # D. Foot ground support reward (proportional to elevation)
         r_feet = 2.0 * feet_touch_factor * min(height_progress, 1.0)

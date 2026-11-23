@@ -41,8 +41,8 @@ def parse_args() -> argparse.Namespace:
         "--fall-mode",
         type=str,
         default="random",
-        choices=["prone", "supine", "random"],
-        help="Initial fall position: prone, supine, or random",
+        choices=["prone", "crouch", "supine", "random"],
+        help="Initial fall position: prone, crouch, supine, or random",
     )
     return parser.parse_args()
 
