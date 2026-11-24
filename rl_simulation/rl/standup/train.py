@@ -16,7 +16,7 @@ from pathlib import Path
 import torch
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import CheckpointCallback
-from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize, VecMonitor
+from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize, VecMonitor
 
 RL_DIR = Path(__file__).resolve().parent.parent.parent
 PROJECT_ROOT = RL_DIR.parent
@@ -66,9 +66,11 @@ def main() -> None:
     chk_dir.mkdir(parents=True, exist_ok=True)
 
     n_envs = max(1, args.n_envs)
-    raw_envs = [AiNexStandupEnv(initial_fall_mode=args.fall_mode) for _ in range(n_envs)]
-    dummy_env = DummyVecEnv([lambda e=e: e for e in raw_envs])
-    monitored = VecMonitor(dummy_env)
+    def make_env():
+        return AiNexStandupEnv(initial_fall_mode=args.fall_mode)
+
+    subproc_env = SubprocVecEnv([make_env for _ in range(n_envs)])
+    monitored = VecMonitor(subproc_env)
     vec_env = VecNormalize(
         monitored,
         norm_obs=True,

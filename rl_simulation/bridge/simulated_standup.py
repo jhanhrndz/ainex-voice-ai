@@ -2,9 +2,11 @@
 Simulated Standup Trajectory Generator for Hiwonder AiNex (Nelson) in MuJoCo.
 
 Provides a multi-phase kinematic trajectory generator for humanoid fall recovery:
-- Prone recovery: Grounded Quadruped -> Weight Transfer to Feet -> Deep Crouch Squat -> Upright Bipedal Extension.
-- Crouch recovery: Deep Crouch Squat -> Upright Bipedal Extension.
-- Supine recovery: Grounded Tuck -> Roll to Crouch -> Upright Bipedal Extension.
+- Prone recovery: Official Hiwonder lie_to_stand.d6a (7 phases, 2.70s)
+  Grounded Quadruped -> Arm Push & Head Clearance -> Weight Transfer to Feet -> Upright Bipedal Extension.
+- Supine recovery: Official Hiwonder recline_to_stand.d6a (9 phases, 3.40s)
+  Grounded Tuck -> Arm Swing Inertia -> Deep Crouch Transfer -> Upright Bipedal Extension.
+- Crouch recovery: Deep Crouch Squat -> Upright Bipedal Extension (2.0s).
 
 Residual RL Architecture:
 The reference trajectory q_ref(t) executes the coordinated multi-joint geometric lifting,
@@ -14,10 +16,14 @@ to dynamically stabilize pitch, roll, and foot contact without motor tremors.
 from __future__ import annotations
 
 import math
+from pathlib import Path
+import sqlite3
 from typing import Dict, List, Optional, Tuple, Union
 import numpy as np
 
 from rl_simulation.core.pulse_adapter import PulseAdapter
+
+D6A_DIR = Path(__file__).resolve().parent.parent / "assets" / "action_groups"
 
 
 class SimulatedStandupManager:
@@ -27,8 +33,10 @@ class SimulatedStandupManager:
         self,
         adapter: Optional[PulseAdapter] = None,
         profile: str = "hiwonder_urdf_raw",
+        d6a_dir: Optional[Union[str, Path]] = None,
     ) -> None:
         self.adapter = adapter or PulseAdapter(profile=profile)
+        self.d6a_dir = Path(d6a_dir or D6A_DIR)
         self.active_servo_ids: List[int] = list(range(1, 21))
         self.active_joint_names: List[str] = [
             self.adapter.get_target_joint_name(sid) for sid in self.active_servo_ids
@@ -36,6 +44,7 @@ class SimulatedStandupManager:
 
         # Keyframe definitions (in servo pulse units, strictly safe)
         self._init_keyframes()
+        self._load_official_d6a_trajectories()
 
     def _init_keyframes(self) -> None:
         """Define calibrated keyframe postures for fall recovery."""
@@ -107,6 +116,64 @@ class SimulatedStandupManager:
         self.q_crouch = self._pulses_to_rads(self.p_crouch)
         self.q_quad = self._pulses_to_rads(self.p_quad)
 
+    def _load_official_d6a_trajectories(self) -> None:
+        """Parse official Hiwonder lie_to_stand.d6a and recline_to_stand.d6a into continuous trajectories."""
+        # A. Lie to Stand (Prone)
+        lie_path = self.d6a_dir / "lie_to_stand.d6a"
+        if lie_path.is_file():
+            self.times_lie, self.kf_lie, self.p_init_prone = self._parse_d6a_keyframes(lie_path)
+        else:
+            self.times_lie = np.array([0.0, 1.0, 2.7], dtype=np.float32)
+            self.kf_lie = np.array([self.q_quad, self.q_crouch, self.q_stand], dtype=np.float32)
+            self.p_init_prone = dict(self.p_quad)
+
+        # B. Recline to Stand (Supine)
+        rec_path = self.d6a_dir / "recline_to_stand.d6a"
+        if rec_path.is_file():
+            self.times_rec, self.kf_rec, self.p_init_supine = self._parse_d6a_keyframes(rec_path)
+        else:
+            self.times_rec = np.array([0.0, 1.0, 3.4], dtype=np.float32)
+            self.kf_rec = np.array([self.q_quad, self.q_crouch, self.q_stand], dtype=np.float32)
+            self.p_init_supine = dict(self.p_quad)
+
+    def _parse_d6a_keyframes(self, d6a_path: Path) -> Tuple[np.ndarray, np.ndarray, Dict[int, float]]:
+        conn = sqlite3.connect(str(d6a_path))
+        cur = conn.cursor()
+        rows = cur.execute("SELECT * FROM ActionGroup").fetchall()
+        conn.close()
+
+        times: List[float] = [0.0]
+        keyframes: List[np.ndarray] = []
+        t_acc = 0.0
+
+        first_pulses: Dict[int, float] = {}
+        for r in rows:
+            dur_s = max(0.02, float(r[1]) / 1000.0)
+            t_acc += dur_s
+            times.append(t_acc)
+            rads = np.zeros(20, dtype=np.float32)
+            p_dict: Dict[int, float] = {}
+            for sid in range(1, 21):
+                p_val = float(r[sid + 1])
+                p_dict[sid] = p_val
+                rads[sid - 1] = self.adapter.pulse_to_rad(sid, p_val)
+            if not first_pulses:
+                first_pulses = dict(p_dict)
+            keyframes.append(rads)
+
+        # Prepend initial keyframe at t=0
+        keyframes.insert(0, keyframes[0].copy())
+
+        # Append final transition to q_stand at t_acc + 0.5s
+        times.append(t_acc + 0.5)
+        keyframes.append(self.q_stand.copy())
+
+        return (
+            np.array(times, dtype=np.float32),
+            np.array(keyframes, dtype=np.float32),
+            first_pulses,
+        )
+
     def _pulses_to_rads(self, pulses: Dict[int, float]) -> np.ndarray:
         """Convert a pulse dictionary into a 20-DOF active joint array."""
         rads = np.zeros(len(self.active_servo_ids), dtype=np.float32)
@@ -124,18 +191,24 @@ class SimulatedStandupManager:
         alpha = (t - t0) / (t1 - t0)
         return alpha * alpha * (3.0 - 2.0 * alpha)
 
+    def _interp_trajectory(self, times: np.ndarray, keyframes: np.ndarray, t: float) -> np.ndarray:
+        if t <= times[0]:
+            return np.copy(keyframes[0])
+        if t >= times[-1]:
+            return np.copy(keyframes[-1])
+        idx = int(np.searchsorted(times, t)) - 1
+        idx = max(0, min(idx, len(times) - 2))
+        t0, t1 = float(times[idx]), float(times[idx + 1])
+        span = t1 - t0
+        if span <= 1e-6:
+            return np.copy(keyframes[idx + 1])
+        alpha = (t - t0) / span
+        s = alpha * alpha * (3.0 - 2.0 * alpha)
+        return (1.0 - s) * keyframes[idx] + s * keyframes[idx + 1]
+
     def get_ref_joint_rads(self, t: float, mode: str = "prone") -> np.ndarray:
         """
         Return the smooth reference joint angles (20 DOFs, radians) at simulation time `t`.
-        
-        Timeline for 'crouch':
-        - 0.0s .. 2.0s: Crouch to upright stance extension (crouch -> stand)
-        - > 2.0s:       Hold upright stance (stand)
-        
-        Timeline for 'prone':
-        - 0.0s .. 1.0s: Quadruped grounded weight transfer to feet (quad -> crouch)
-        - 1.0s .. 3.0s: Bipedal extension to upright stance (crouch -> stand)
-        - > 3.0s:       Hold upright stance (stand)
         """
         if mode == "crouch":
             if t >= 2.0:
@@ -143,17 +216,11 @@ class SimulatedStandupManager:
             s = self._smoothstep(0.0, 2.0, t)
             return (1.0 - s) * self.q_crouch + s * self.q_stand
 
-        # 'prone' and 'supine'
-        if t <= 0.0:
-            return np.copy(self.q_quad)
-        if t < 1.0:
-            s = self._smoothstep(0.0, 1.0, t)
-            return (1.0 - s) * self.q_quad + s * self.q_crouch
-        if t < 3.0:
-            s = self._smoothstep(1.0, 3.0, t)
-            return (1.0 - s) * self.q_crouch + s * self.q_stand
+        if mode == "supine":
+            return self._interp_trajectory(self.times_rec, self.kf_rec, t)
 
-        return np.copy(self.q_stand)
+        # 'prone' (default)
+        return self._interp_trajectory(self.times_lie, self.kf_lie, t)
 
     def get_ref_pulses(self, t: float, mode: str = "prone") -> Dict[int, float]:
         """Return the target pulse dictionary for all 24 servos at simulation time `t`."""
@@ -172,5 +239,7 @@ class SimulatedStandupManager:
         """
         if mode == "crouch":
             return dict(self.p_crouch), math.radians(13.0), 0.138
-        # 'prone'
-        return dict(self.p_quad), math.radians(45.0), 0.155
+        if mode == "supine":
+            return dict(self.p_init_supine), math.radians(-85.0), 0.080
+        # 'prone' (decúbito prono / boca abajo)
+        return dict(self.p_init_prone), math.radians(65.0), 0.100

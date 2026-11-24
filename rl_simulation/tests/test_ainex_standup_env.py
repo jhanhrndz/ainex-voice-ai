@@ -30,22 +30,30 @@ def test_standup_spaces(standup_env: AiNexStandupEnv):
     assert standup_env.observation_space.dtype == np.float32
 
 
-def test_standup_reset_prone_and_crouch():
-    """Verify reset correctly initializes prone and crouch fall orientations."""
+def test_standup_reset_prone_supine_crouch():
+    """Verify reset correctly initializes prone, supine, and crouch fall orientations."""
     env_prone = AiNexStandupEnv(initial_fall_mode="prone")
     obs_p, info_p = env_prone.reset(seed=123)
     assert info_p["fall_mode"] == "prone"
     assert obs_p.shape == (52,)
-    # Pitch should be positive (grounded quadruped forward tilt ~52 deg)
+    # Pitch should be positive (lying face down ~ +65 deg)
     assert float(obs_p[1]) > 0.5
     env_prone.close()
+
+    env_supine = AiNexStandupEnv(initial_fall_mode="supine")
+    obs_s, info_s = env_supine.reset(seed=234)
+    assert info_s["fall_mode"] == "supine"
+    assert obs_s.shape == (52,)
+    # Pitch should be negative (lying face up ~ -85 deg)
+    assert float(obs_s[1]) < -0.5
+    env_supine.close()
 
     env_crouch = AiNexStandupEnv(initial_fall_mode="crouch")
     obs_c, info_c = env_crouch.reset(seed=456)
     assert info_c["fall_mode"] == "crouch"
     assert obs_c.shape == (52,)
-    # Pitch in crouch is low (~15 deg)
-    assert float(obs_c[1]) < 0.5
+    # Pitch in crouch is low (~13 deg)
+    assert abs(float(obs_c[1])) < 0.5
     env_crouch.close()
 
 

@@ -106,26 +106,26 @@ class AiNexStandupEnv(gym.Env):
         # Residual RL action scale authority (radians) around kinematic reference q_ref(t):
         # Constrained to prevent self-collision or tipping while granting sufficient balance authority.
         self.residual_scale = np.array([
-            0.10,  # 01 l_ank_roll
-            0.10,  # 02 r_ank_roll
-            0.12,  # 03 l_ank_pitch
-            0.12,  # 04 r_ank_pitch
-            0.12,  # 05 l_knee
-            0.12,  # 06 r_knee
-            0.12,  # 07 l_hip_pitch
-            0.12,  # 08 r_hip_pitch
-            0.10,  # 09 l_hip_roll
-            0.10,  # 10 r_hip_roll
+            0.12,  # 01 l_ank_roll
+            0.12,  # 02 r_ank_roll
+            0.22,  # 03 l_ank_pitch
+            0.22,  # 04 r_ank_pitch
+            0.22,  # 05 l_knee
+            0.22,  # 06 r_knee
+            0.25,  # 07 l_hip_pitch
+            0.25,  # 08 r_hip_pitch
+            0.12,  # 09 l_hip_roll
+            0.12,  # 10 r_hip_roll
             0.08,  # 11 l_hip_yaw
             0.08,  # 12 r_hip_yaw
-            0.10,  # 13 l_sho_pitch
-            0.10,  # 14 r_sho_pitch
-            0.10,  # 15 l_sho_roll
-            0.10,  # 16 r_sho_roll
-            0.08,  # 17 l_el_yaw
-            0.08,  # 18 r_el_yaw
-            0.10,  # 19 l_el_pitch
-            0.10,  # 20 r_el_pitch
+            0.20,  # 13 l_sho_pitch
+            0.20,  # 14 r_sho_pitch
+            0.15,  # 15 l_sho_roll
+            0.15,  # 16 r_sho_roll
+            0.10,  # 17 l_el_yaw
+            0.10,  # 18 r_el_yaw
+            0.20,  # 19 l_el_pitch
+            0.20,  # 20 r_el_pitch
         ], dtype=np.float32)
 
         # Standup-ready nominal joint posture (fallback / reference)
@@ -207,8 +207,10 @@ class AiNexStandupEnv(gym.Env):
 
         # Determine fall mode
         mode = self.initial_fall_mode
-        if mode == "random":
-            mode = "crouch" if self.np_random.random() < 0.3 else "prone"
+        if options and "fall_mode" in options:
+            mode = options["fall_mode"]
+        elif mode == "random":
+            mode = self.np_random.choice(["prone", "supine", "crouch"], p=[0.45, 0.45, 0.10])
         self.current_fall_mode = mode
 
         # Query initial keyframe posture and orientation from standup manager
@@ -282,42 +284,46 @@ class AiNexStandupEnv(gym.Env):
         roll, pitch = float(obs[0]), float(obs[1])
 
         # 6. Anti-Cheat Multicriteria Standup Reward Shaping
-        height_progress = max(0.0, (z_torso - 0.08) / (self.target_standing_height - 0.08))
+        height_progress = max(0.0, (z_torso - 0.05) / (self.target_standing_height - 0.05))
         l_touch = float(obs[-2])
         r_touch = float(obs[-1])
         feet_touch_factor = (l_touch + r_touch) / 2.0
 
         # A. Side-roll penalty (strictly penalizes any lateral roll deviation)
+        # Gated against Euler angle gimbal lock when robot is lying flat on floor
         abs_roll = abs(roll)
-        c_side_roll = 4.0 * (abs_roll ** 2)
+        is_gimbal_locked = (z_torso < 0.12 and abs(pitch) > math.radians(60.0))
+        c_side_roll = 4.0 * (abs_roll ** 2) if not is_gimbal_locked else 0.0
 
         # B. Progressive height elevation (Anti-cheat: requires foot contact if elevated)
-        if abs_roll > math.radians(45.0):
-            r_height = 0.0  # Zero height reward if lying sideways or on back
+        if abs_roll > math.radians(45.0) and not is_gimbal_locked:
+            r_height = 0.0  # Zero height reward if tilted sideways
         elif z_torso > 0.13:
-            r_height = 4.0 * min(height_progress, 1.25) * (0.2 + 0.8 * feet_touch_factor)
+            r_height = 6.0 * min(height_progress, 1.25) * (0.3 + 0.7 * feet_touch_factor)
         else:
-            r_height = 2.0 * min(height_progress, 1.0)
+            r_height = 3.0 * min(height_progress, 1.0)
 
-        # C. Upright vertical orientation reward (pitch -> 0, roll -> 0)
-        upright_factor = max(0.0, math.cos(pitch)) * max(0.0, math.cos(roll))
-        r_upright = 5.0 * (upright_factor ** 3) if (z_torso > 0.13 and abs_roll < math.radians(25.0)) else 0.0
+        # C. Continuous Upright vertical orientation reward (gradient across [0, 85 deg])
+        pitch_error = abs(pitch)
+        roll_error = abs_roll if not is_gimbal_locked else 0.0
+        orient_progress = max(0.0, 1.0 - (pitch_error / math.radians(85.0))) * max(0.0, 1.0 - (roll_error / math.radians(30.0)))
+        r_upright = 6.0 * orient_progress
 
         # D. Foot ground support reward (proportional to elevation)
         r_feet = 2.0 * feet_touch_factor * min(height_progress, 1.0)
 
         # E. Standing stability & success (strict criteria: BOTH feet planted, vertical upright)
         is_standing = bool(
-            z_torso >= 0.190
-            and abs(pitch) < math.radians(14.0)
-            and abs_roll < math.radians(14.0)
-            and l_touch > 0.4
-            and r_touch > 0.4
+            z_torso >= 0.185
+            and abs(pitch) < math.radians(16.0)
+            and abs_roll < math.radians(16.0)
+            and l_touch > 0.3
+            and r_touch > 0.3
         )
 
         if is_standing:
             self.standing_counter += 1
-            r_standing = 10.0 + 0.4 * min(self.standing_counter, 50)
+            r_standing = 15.0 + 0.5 * min(self.standing_counter, 50)
         else:
             self.standing_counter = max(0, self.standing_counter - 1)
             r_standing = 0.0
@@ -350,12 +356,15 @@ class AiNexStandupEnv(gym.Env):
         # Early success termination: if standing steadily for 25 steps (0.50 s)
         is_success = bool(self.standing_counter >= 25)
         if is_success:
-            reward += 20.0
+            reward += 30.0
 
         # Fall termination: terminate if rolled onto sides or fallen after extension phase
         is_fall = bool(
-            self.step_count > 25
-            and (abs_roll > math.radians(45.0) or (sim_time > 2.5 and z_torso < 0.10))
+            self.step_count > 35
+            and (
+                (abs_roll > math.radians(50.0) and z_torso > 0.12 and abs(pitch) < math.radians(65.0))
+                or (sim_time > 3.8 and z_torso < 0.10)
+            )
         )
         if is_fall:
             reward -= 5.0
