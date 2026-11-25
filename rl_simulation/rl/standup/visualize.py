@@ -1,14 +1,13 @@
 """
-Interactive 3D Visualizer for Trained AiNex Standup Recovery Policy.
+Interactive 3D Visualizer for Trained AiNex Standup Recovery Policy (Residual RL).
 
-Opens a native OpenGL window to watch the robot recover from falls in real-time 3D:
-- Physics stepping synchronized to 50 Hz control rate.
-- Interactive camera tracking with smooth pan/orbit/zoom.
-- Supports evaluating prone (decúbito prono) or supine (decúbito supino) recovery.
+Opens a native OpenGL window to watch the robot recover from chaotic floor falls
+to upright bipedal standing using continuous closed-loop Residual RL at 50 Hz.
 """
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import time
 from pathlib import Path
@@ -16,8 +15,6 @@ from pathlib import Path
 import mujoco
 import mujoco.viewer
 import numpy as np
-from stable_baselines3 import PPO
-from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
 RL_DIR = Path(__file__).resolve().parent.parent.parent
 PROJECT_ROOT = RL_DIR.parent
@@ -27,10 +24,11 @@ for p in [PROJECT_ROOT, RL_DIR]:
         sys.path.insert(0, p_str)
 
 from rl_simulation.rl.standup.env import AiNexStandupEnv
+from rl_simulation.rl.standup.evaluate import load_standup_policy, predict_standup_action
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Visualize trained AiNex Standup policy in 3D")
+    parser = argparse.ArgumentParser(description="Visualize trained AiNex Standup policy in interactive 3D")
     parser.add_argument(
         "--model",
         type=str,
@@ -46,8 +44,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--fall-mode",
         type=str,
-        default="random",
-        choices=["prone", "crouch", "supine", "random"],
+        default="prone",
+        choices=["crouch", "prone", "supine", "lateral_left", "lateral_right", "random"],
         help="Initial fall mode to visualize",
     )
     parser.add_argument("--episodes", type=int, default=5, help="Number of episodes to display")
@@ -60,89 +58,84 @@ def main() -> None:
     norm_path = Path(args.vec_norm)
 
     if not model_path.is_file():
-        print(f"[ERROR] Model file not found: {model_path}")
+        print(f"[ERROR] Archivo del modelo no encontrado: {model_path}")
         sys.exit(1)
 
     print("=" * 70)
-    print("  AINEX 3D VISUALIZER - HUMANOID STANDUP RECOVERY")
+    print("  AINEX 3D INTERACTIVE VISUALIZER - RESIDUAL RL STANDUP")
     print("=" * 70)
-    print(f"Modelo:       {model_path}")
-    print(f"Normalizador: {norm_path}")
+    print(f"Modelo:       {model_path.name}")
+    print(f"Normalizador: {norm_path.name}")
     print(f"Modo caída:   {args.fall_mode}")
     print(f"Episodios:    {args.episodes}")
-    print("-" * 70)
-    print("Controles del visor interactivo 3D:")
-    print("  - Clic Izquierdo + Arrastrar : Rotar vista orbital")
-    print("  - Clic Derecho + Arrastrar   : Desplazar cámara (Pan)")
-    print("  - Rueda del ratón             : Zoom acercar / alejar")
-    print("  - Barra espaciadora           : Pausar / reanudar")
     print("=" * 70)
 
-    raw_env = AiNexStandupEnv(initial_fall_mode=args.fall_mode)
-    dummy_env = DummyVecEnv([lambda: raw_env])
+    raw_env = AiNexStandupEnv(initial_fall_mode=args.fall_mode, max_episode_steps=480)
+    model, vec_norm = load_standup_policy(model_path, norm_path, raw_env)
 
-    if norm_path.is_file():
-        vec_env = VecNormalize.load(str(norm_path), dummy_env)
-        vec_env.training = False
-        vec_env.norm_reward = False
-    else:
-        vec_env = dummy_env
-
-    model = PPO.load(str(model_path), env=vec_env, device="cpu")
-
-    print("\n[INFO] Lanzando visor MuJoCo...")
+    print("\n[INFO] Abriendo ventana interactiva 3D de MuJoCo...")
     with mujoco.viewer.launch_passive(raw_env.model, raw_env.data) as viewer:
-        viewer.cam.distance = 0.90
+        viewer.cam.distance = 0.95
         viewer.cam.elevation = -18.0
-        viewer.cam.azimuth = 125.0
+        viewer.cam.azimuth = 130.0
 
         for ep in range(1, args.episodes + 1):
-            obs = vec_env.reset()
-            done = False
-            total_reward = 0.0
+            raw_obs, _ = raw_env.reset()
+            terminated = False
+            truncated = False
             steps = 0
 
-            print(f"\n--- Episodio {ep}/{args.episodes} ---")
+            mode_actual = raw_env.current_fall_mode
+            print(f"\n=======================================================")
+            print(f"  Episodio {ep}/{args.episodes} | Modo Caída: {mode_actual.upper()}")
+            print(f"=======================================================")
 
-            while not done and viewer.is_running():
+            t_start = time.perf_counter()
+            while time.perf_counter() - t_start < 0.6 and viewer.is_running():
+                viewer.sync()
+                time.sleep(0.02)
+
+            print("  [RESIDUAL RL] Ejecutando recuperación continua en bucle cerrado...")
+            while not terminated and not truncated and steps < raw_env.max_episode_steps and viewer.is_running():
                 step_t0 = time.perf_counter()
 
-                action, _ = model.predict(obs, deterministic=True)
-                obs, reward, dones, infos = vec_env.step(action)
-                done = dones[0]
-                total_reward += float(reward[0])
+                action = predict_standup_action(model, vec_norm, raw_obs, deterministic=True)
+                raw_obs, _, terminated, truncated, info = raw_env.step(action)
                 steps += 1
-                info = infos[0]
 
-                # Update camera lookat tracking robot base
-                robot_x = float(raw_env.data.qpos[0])
-                robot_y = float(raw_env.data.qpos[1])
-                robot_z = float(raw_env.data.qpos[2])
-
-                viewer.cam.lookat[0] = robot_x
-                viewer.cam.lookat[1] = robot_y
-                viewer.cam.lookat[2] = min(0.35, max(0.08, robot_z))
-
+                viewer.cam.lookat[0] = float(raw_env.data.qpos[0])
+                viewer.cam.lookat[1] = float(raw_env.data.qpos[1])
+                viewer.cam.lookat[2] = min(0.35, max(0.08, float(raw_env.data.qpos[2])))
                 viewer.sync()
 
-                # Sync to 50 Hz control rate
                 elapsed = time.perf_counter() - step_t0
                 remain = raw_env.control_dt - elapsed
                 if remain > 0:
                     time.sleep(remain)
 
+            # Hold final standing balance actively with RL for 1.0s
+            for _ in range(50):
+                if not viewer.is_running():
+                    break
+                step_t0 = time.perf_counter()
+                action = predict_standup_action(model, vec_norm, raw_obs, deterministic=True)
+                raw_obs, _, _, _, _ = raw_env.step(action)
+                viewer.sync()
+                elapsed = time.perf_counter() - step_t0
+                if raw_env.control_dt - elapsed > 0:
+                    time.sleep(raw_env.control_dt - elapsed)
+
             z_final = float(raw_env.data.qpos[2])
-            pitch_deg = info.get("pitch_deg", 0.0)
-            roll_deg = info.get("roll_deg", 0.0)
-            is_success = info.get("is_success", False)
-            print(f"Fin Ep {ep}: Pasos={steps} ({steps*raw_env.control_dt:.2f}s) | "
-                  f"Z={z_final:.3f}m | Pitch={pitch_deg:+5.1f}° | Roll={roll_deg:+5.1f}° | "
-                  f"{'ÉXITO' if is_success else 'FALLO'}")
+            R = raw_env.data.xmat[raw_env.base_link_id].reshape(3, 3)
+            pitch_deg = math.degrees(math.atan2(-float(R[2, 0]), float(R[2, 2])))
+            roll_deg = math.degrees(math.asin(float(np.clip(R[2, 1], -1.0, 1.0))))
+            print(f"  [RESULTADO FINAL] T={steps * raw_env.control_dt:.2f}s | Z={z_final:.3f}m | Pitch={pitch_deg:+5.1f}° | Roll={roll_deg:+5.1f}°")
 
             if not viewer.is_running():
                 break
 
-    vec_env.close()
+    raw_env.close()
+    print("\n[INFO] Visor interactivo cerrado.")
 
 
 if __name__ == "__main__":

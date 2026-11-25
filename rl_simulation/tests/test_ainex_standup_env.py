@@ -23,10 +23,10 @@ def test_standup_gymnasium_compliance(standup_env: AiNexStandupEnv):
 
 
 def test_standup_spaces(standup_env: AiNexStandupEnv):
-    """Verify action space is Box(20,) and observation space is Box(52,)."""
+    """Verify action space is Box(20,) and observation space is Box(53,)."""
     assert standup_env.action_space.shape == (20,)
     assert standup_env.action_space.dtype == np.float32
-    assert standup_env.observation_space.shape == (52,)
+    assert standup_env.observation_space.shape == (53,)
     assert standup_env.observation_space.dtype == np.float32
 
 
@@ -35,7 +35,7 @@ def test_standup_reset_prone_supine_crouch():
     env_prone = AiNexStandupEnv(initial_fall_mode="prone")
     obs_p, info_p = env_prone.reset(seed=123)
     assert info_p["fall_mode"] == "prone"
-    assert obs_p.shape == (52,)
+    assert obs_p.shape == (53,)
     # Pitch should be positive (lying face down ~ +65 deg)
     assert float(obs_p[1]) > 0.5
     env_prone.close()
@@ -43,7 +43,7 @@ def test_standup_reset_prone_supine_crouch():
     env_supine = AiNexStandupEnv(initial_fall_mode="supine")
     obs_s, info_s = env_supine.reset(seed=234)
     assert info_s["fall_mode"] == "supine"
-    assert obs_s.shape == (52,)
+    assert obs_s.shape == (53,)
     # Pitch should be negative (lying face up ~ -85 deg)
     assert float(obs_s[1]) < -0.5
     env_supine.close()
@@ -51,7 +51,7 @@ def test_standup_reset_prone_supine_crouch():
     env_crouch = AiNexStandupEnv(initial_fall_mode="crouch")
     obs_c, info_c = env_crouch.reset(seed=456)
     assert info_c["fall_mode"] == "crouch"
-    assert obs_c.shape == (52,)
+    assert obs_c.shape == (53,)
     # Pitch in crouch is low (~13 deg)
     assert abs(float(obs_c[1])) < 0.5
     env_crouch.close()
@@ -63,7 +63,7 @@ def test_standup_step_execution(standup_env: AiNexStandupEnv):
     zero_action = np.zeros(20, dtype=np.float32)
     obs, reward, terminated, truncated, info = standup_env.step(zero_action)
 
-    assert obs.shape == (52,)
+    assert obs.shape == (53,)
     assert isinstance(reward, float)
     assert not terminated
     assert not truncated
@@ -71,6 +71,20 @@ def test_standup_step_execution(standup_env: AiNexStandupEnv):
     assert "pitch_deg" in info
     assert "roll_deg" in info
     assert "is_standing" in info
+
+
+def test_standup_obs_contains_sim_time(standup_env: AiNexStandupEnv):
+    """Verify last obs dimension is normalised sim_time in [0, 1]."""
+    standup_env.reset(seed=99)
+    obs_reset = standup_env._get_obs()
+    # After reset, step_count=0 so sim_time_norm should be ~0
+    assert 0.0 <= float(obs_reset[-1]) <= 0.01
+
+    # After 100 steps: sim_time = 100*0.02 = 2.0s, norm = 2.0/8.0 = 0.25
+    for _ in range(100):
+        standup_env.step(np.zeros(20, dtype=np.float32))
+    obs_mid = standup_env._get_obs()
+    assert 0.20 <= float(obs_mid[-1]) <= 0.30
 
 
 def test_standup_random_mode_and_facade():

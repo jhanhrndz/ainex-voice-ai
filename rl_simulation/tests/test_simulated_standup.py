@@ -2,6 +2,7 @@
 Tests for SimulatedStandupManager:
 - Verifies initial postures, safe pulse clamping, and smooth C1 continuity.
 - Verifies trajectory output for all modes ('prone', 'crouch', 'supine').
+- Verifies kneel keyframe is present and valid.
 """
 import math
 import numpy as np
@@ -22,13 +23,14 @@ def test_standup_manager_initialization(standup_mgr: SimulatedStandupManager):
     assert len(standup_mgr.active_joint_names) == 20
     assert standup_mgr.q_stand.shape == (20,)
     assert standup_mgr.q_crouch.shape == (20,)
+    assert standup_mgr.q_kneel.shape == (20,)
     assert standup_mgr.q_quad.shape == (20,)
 
 
 def test_standup_keyframes_safe_pulses(standup_mgr: SimulatedStandupManager):
     """Ensure every servo pulse across all keyframes is within safe physical envelope."""
     adapter = standup_mgr.adapter
-    for kf in [standup_mgr.p_stand, standup_mgr.p_crouch, standup_mgr.p_quad]:
+    for kf in [standup_mgr.p_stand, standup_mgr.p_crouch, standup_mgr.p_kneel, standup_mgr.p_quad]:
         for sid in range(1, 21):
             pulse = kf[sid]
             entry = adapter.get_entry(sid)
@@ -39,8 +41,8 @@ def test_standup_keyframes_safe_pulses(standup_mgr: SimulatedStandupManager):
 def test_standup_trajectory_continuity(standup_mgr: SimulatedStandupManager):
     """Verify trajectory is smooth and continuous without jumps."""
     dt = 0.02  # 50 Hz control rate
-    times = np.arange(0.0, 4.0, dt)
-    
+    times = np.arange(0.0, 7.0, dt)  # Longer trajectory now (up to 6.0s)
+
     prev_q = standup_mgr.get_ref_joint_rads(0.0, mode="prone")
     max_d_rad = 0.0
     for t in times[1:]:
@@ -54,10 +56,10 @@ def test_standup_trajectory_continuity(standup_mgr: SimulatedStandupManager):
 
 
 def test_standup_terminal_pose_is_upright(standup_mgr: SimulatedStandupManager):
-    """Verify terminal pose at t >= 3.4s is the stable upright standing pose."""
-    q_end_prone = standup_mgr.get_ref_joint_rads(3.5, mode="prone")
+    """Verify terminal pose at t >= 6.0s is the stable upright standing pose."""
+    q_end_prone = standup_mgr.get_ref_joint_rads(7.0, mode="prone")
     q_end_crouch = standup_mgr.get_ref_joint_rads(2.0, mode="crouch")
-    
+
     np.testing.assert_allclose(q_end_prone, standup_mgr.q_stand, atol=1e-5)
     np.testing.assert_allclose(q_end_crouch, standup_mgr.q_stand, atol=1e-5)
 
@@ -81,3 +83,10 @@ def test_standup_initial_posture_mode(standup_mgr: SimulatedStandupManager):
     assert 1 <= len(p_c) <= 24
     assert 0.0 < pitch_c < 0.5
     assert 0.10 < z_c < 0.20
+
+
+def test_standup_kneel_keyframe(standup_mgr: SimulatedStandupManager):
+    """Verify kneel keyframe exists and is distinct from stand and crouch."""
+    assert standup_mgr.q_kneel is not None
+    assert not np.allclose(standup_mgr.q_kneel, standup_mgr.q_stand, atol=0.01)
+    assert not np.allclose(standup_mgr.q_kneel, standup_mgr.q_crouch, atol=0.01)
