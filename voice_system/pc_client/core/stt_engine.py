@@ -4,7 +4,11 @@ import sys
 import time
 import numpy as np
 import speech_recognition as sr
-from config.settings import MODEL_SIZE, DEVICE_WHISPER, COMPUTE_TYPE, SAMPLE_RATE, NO_SPEECH_PROB_MAX, AVG_LOGPROB_MIN, INITIAL_PROMPT, GOOGLE_TIMEOUT_SEG
+from config.settings import (
+    MODEL_SIZE, DEVICE_WHISPER, COMPUTE_TYPE, SAMPLE_RATE,
+    NO_SPEECH_PROB_MAX, AVG_LOGPROB_MIN, INITIAL_PROMPT,
+    GOOGLE_TIMEOUT_SEG, HABILITAR_GOOGLE_SPEECH
+)
 
 # Configure NVIDIA CUDA / cuBLAS / cuDNN DLL search paths on Windows
 _candidate_bases = [
@@ -29,6 +33,13 @@ class STTEngine:
         self.modelo_whisper = None
         self._recognizer_google = sr.Recognizer()
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+        
+        # Gestión de conectividad y fallback para Google Speech API
+        self.google_habilitado = HABILITAR_GOOGLE_SPEECH
+        self._ultimo_fallo_google = 0.0
+        self._cooldown_google = 60.0  # Segundos de espera para reintentar Google tras fallo de red/DNS
+        self._aviso_offline_mostrado = False
+
         self._cargar_whisper()
 
     def _cargar_whisper(self):
@@ -47,13 +58,25 @@ class STTEngine:
             print(f"[INFO] ⚠️ Error al importar Faster-Whisper: {e_import}")
 
     def _intentar_google(self, audio_bytes):
+        if not self.google_habilitado:
+            return ""
+        if time.time() - self._ultimo_fallo_google < self._cooldown_google:
+            return ""
+
         try:
             audio_data = sr.AudioData(audio_bytes, SAMPLE_RATE, 2)
-            return self._recognizer_google.recognize_google(audio_data, language='es-ES').lower().strip()
+            resultado = self._recognizer_google.recognize_google(audio_data, language='es-ES').lower().strip()
+            if resultado and self._aviso_offline_mostrado:
+                print("[INFO] 🌐 Conexión a internet restablecida: Google Speech reanudado.")
+                self._aviso_offline_mostrado = False
+            return resultado
         except sr.UnknownValueError:
             return ""
         except sr.RequestError as e_req:
-            print(f"[ADVERTENCIA] ⚠️ Google Speech API no disponible: {e_req}")
+            self._ultimo_fallo_google = time.time()
+            if not self._aviso_offline_mostrado:
+                print("[INFO] 🌐 Sin acceso a internet / DNS no disponible. Operando en modo local con Faster-Whisper.")
+                self._aviso_offline_mostrado = True
             return ""
         except Exception:
             return ""
@@ -112,18 +135,22 @@ class STTEngine:
         duracion_audio = len(audio_bytes) / 2 / SAMPLE_RATE
 
         future_whisper = self._executor.submit(self._intentar_whisper, audio_bytes)
-        future_google = self._executor.submit(self._intentar_google, audio_bytes)
+        
+        # Solo someter a Google si está habilitado y fuera de período de enfriamiento por desconexión
+        puede_usar_google = self.google_habilitado and (time.time() - self._ultimo_fallo_google >= self._cooldown_google)
+        future_google = self._executor.submit(self._intentar_google, audio_bytes) if puede_usar_google else None
 
         texto = ""
         motor_usado = ""
 
-        try:
-            texto_google = future_google.result(timeout=GOOGLE_TIMEOUT_SEG)
-            if texto_google:
-                texto = texto_google
-                motor_usado = "google"
-        except concurrent.futures.TimeoutError:
-            pass 
+        if future_google is not None:
+            try:
+                texto_google = future_google.result(timeout=GOOGLE_TIMEOUT_SEG)
+                if texto_google:
+                    texto = texto_google
+                    motor_usado = "google"
+            except concurrent.futures.TimeoutError:
+                pass 
 
         if not texto:
             try:

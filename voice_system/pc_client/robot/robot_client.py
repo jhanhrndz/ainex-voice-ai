@@ -83,15 +83,24 @@ class RobotClient:
             return False
 
     def centrar_cabeza(self, forzar=False):
-        """Centra la cabeza a posición frontal y horizontal si no está centrada."""
-        if forzar or self.cabeza_tilt != 'frente':
-            self.inclinar_camara('frente')
-        if forzar or self.cabeza_pan != 'centro':
-            self.mover_camara('centro')
+        """Centra la cabeza a posición frontal y horizontal de forma segura e independiente."""
+        # 1. Recentrar paneo horizontal (servo 23)
+        try:
+            if forzar or self.cabeza_pan != 'centro':
+                self.mover_camara('centro')
+        except Exception as e_pan:
+            print(f"[ADVERTENCIA] Error recentrando paneo horizontal: {e_pan}")
+
+        # 2. Recentrar inclinación vertical (servo 24)
+        try:
+            if forzar or self.cabeza_tilt != 'frente':
+                self.inclinar_camara('frente')
+        except Exception as e_tilt:
+            print(f"[ADVERTENCIA] Error recentrando inclinación vertical: {e_tilt}")
 
     def enviar_comando(self, direccion):
-        # Si se envía una acción motriz y la cabeza está volteada, recentrarla primero
-        if not direccion.startswith("servo_") and direccion != "parar":
+        # Si se envía una acción motriz y la cabeza está volteada, recentrarla primero (salvo saludos o parada)
+        if not direccion.startswith("servo_") and direccion not in ("parar", "saluda", "ola"):
             if self.cabeza_pan != "centro" or self.cabeza_tilt != "frente":
                 self.centrar_cabeza()
 

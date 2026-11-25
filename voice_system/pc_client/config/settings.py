@@ -24,6 +24,11 @@ MAX_DURACION_SEGMENTO_SEG = 7.0  # corte forzado si el VAD no detecta silencio l
 GOOGLE_TIMEOUT_SEG = 7.0         # tiempo máximo de espera por Google antes de usar el resultado de Whisper
 MAX_ANTIGUEDAD_SEGMENTO_SEG = 6.0  # si un segmento lleva más de esto en cola sin procesar, se descarta
 
+# Control de reconocimiento de voz en la nube (Google Speech API)
+# 'auto': usa Google si hay internet, y conmuta automáticamente a Whisper local sin errores ni demoras si no hay conexión
+# 'offline' / False: desactiva Google Speech para operar 100% en local sin consultar servidores externos
+HABILITAR_GOOGLE_SPEECH = os.environ.get("HABILITAR_GOOGLE_SPEECH", "auto").lower() not in ("false", "0", "no", "offline")
+
 INITIAL_PROMPT = (
     f"{NOMBRE_ROBOT}, saluda, baila, patea, camina, adelante, atrás, "
     "izquierda, derecha, explora, navega, describe, qué ves, "

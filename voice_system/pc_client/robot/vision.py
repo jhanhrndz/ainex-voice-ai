@@ -75,7 +75,7 @@ class RobotVision:
 
         return None
 
-    def capturar_tres_fotos(self, detener_evento):
+    def capturar_tres_fotos(self, detener_evento, en_blanco_y_negro=True):
         frames = []
         posiciones = ['izquierda', 'centro', 'derecha']
         carpeta_exploracion = os.path.join("capturas", "exploracion")
@@ -106,19 +106,23 @@ class RobotVision:
 
             if len(frames) == 3 and not detener_evento.is_set():
                 panorama = cv2.hconcat(frames)
-                panorama_gris = cv2.cvtColor(panorama, cv2.COLOR_BGR2GRAY)
-                clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8,8))
-                panorama_filtrado = clahe.apply(panorama_gris)
-                panorama_3c = cv2.cvtColor(panorama_filtrado, cv2.COLOR_GRAY2BGR)
                 
-                alto, ancho = panorama_3c.shape[:2]
-                delta_h = ancho - alto
-                top, bottom = delta_h // 2, delta_h - (delta_h // 2)
+                if en_blanco_y_negro:
+                    # Modo exploración: contraste alto en escala de grises para resaltar suelo y obstáculos
+                    panorama_gris = cv2.cvtColor(panorama, cv2.COLOR_BGR2GRAY)
+                    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8,8))
+                    panorama_filtrado = clahe.apply(panorama_gris)
+                    panorama_procesado = cv2.cvtColor(panorama_filtrado, cv2.COLOR_GRAY2BGR)
+                else:
+                    # Modo descripción: imagen natural a todo color para percepción real del entorno
+                    panorama_procesado = panorama
                 
-                cuadrado = cv2.copyMakeBorder(panorama_3c, top, bottom, 0, 0, cv2.BORDER_CONSTANT, value=[0, 0, 0])
+                # Redimensionar el mosaico panorámico a un formato eficiente (480x160)
+                # sin agregar bordes negros artificiales, reduciendo drásticamente los tokens visuales
+                panorama_optimizado = cv2.resize(panorama_procesado, (480, 160))
                 
                 panorama_path = os.path.join(carpeta_exploracion, "panorama.jpg")
-                cv2.imwrite(panorama_path, cuadrado)
+                cv2.imwrite(panorama_path, panorama_optimizado)
                 return panorama_path
             return None
             

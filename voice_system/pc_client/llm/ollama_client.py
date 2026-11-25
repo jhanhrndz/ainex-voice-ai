@@ -8,22 +8,35 @@ class OllamaClient:
         self.model = MODEL_NAME
 
     def precalentar_modelo(self):
-        """Envía una imagen negra 1x1 en base64 para cargar el modelo en VRAM."""
-        print(f"🔥 Pre-calentando modelo {self.model}...")
+        """Carga el modelo y su codificador visual en VRAM para que la primera consulta sea inmediata."""
+        print(f"🔥 Pre-calentando modelo {self.model} en GPU...")
         pixel_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAANSURBVBhXY3jP4PgfAAWpA61iN1YmAAAAAElFTkSuQmCC"
         payload = {
             "model": self.model,
-            "prompt": "describe",
+            "prompt": "ok",
             "images": [pixel_b64],
-            "stream": False
+            "stream": False,
+            "keep_alive": "30m",
+            "options": {
+                "num_ctx": 2048,
+                "num_predict": 1
+            }
         }
         try:
-            requests.post(self.url, json=payload, timeout=20)
-            print(f"✅ {self.model} cargado y listo.\n")
+            requests.post(self.url, json=payload, timeout=30)
+            print(f"✅ Modelo {self.model} precargado en VRAM y listo para responder.\n")
         except Exception:
             print(f"⚠️ No se pudo pre-calentar {self.model}. El primer escaneo tardará más.\n")
 
-    def consultar(self, prompt, imagen_base64, temperature=0.0, num_predict=10, stop=None):
+    def descargar_modelo(self):
+        """Libera la VRAM descargando el modelo al salir."""
+        try:
+            requests.post(self.url, json={"model": self.model, "keep_alive": 0}, timeout=5)
+            print(f"💤 VRAM liberada para {self.model}.")
+        except Exception:
+            pass
+
+    def consultar(self, prompt, imagen_base64, temperature=0.0, num_predict=10, stop=None, keep_alive="30m"):
         if stop is None:
             stop = ["\n", "."]
             
@@ -32,10 +45,11 @@ class OllamaClient:
             "prompt": prompt,
             "images": [imagen_base64] if imagen_base64 else [],
             "stream": False,
-            "keep_alive": "30s",
+            "keep_alive": keep_alive,
             "options": {
                 "temperature": temperature,
                 "num_predict": num_predict,
+                "num_ctx": 2048,
                 "stop": stop
             }
         }
@@ -56,6 +70,7 @@ class OllamaClient:
             return "error"
 
     def preguntar_direccion(self, imagen_base64):
+        """Modo exploración: perfil estricto y ultrarrápido (<1s) que responde sólo 1 palabra."""
         prompt = (
             "This image is a panoramic view divided into three sections: Left, Center, and Right. "
             "Look at the floor. Find the section that has the widest, deepest, and clearest open floor space "
@@ -64,13 +79,14 @@ class OllamaClient:
         )
         try:
             print(f"🧠 Analizando entorno con {self.model}...")
-            # Perfil estricto: 0.0 temp, max 10 tokens, cortar rápido
+            # Perfil estricto: temperature 0.0, max 5 tokens, parada inmediata en puntuación o espacio
             respuesta = self.consultar(
                 prompt, 
                 imagen_base64, 
                 temperature=0.0, 
-                num_predict=10, 
-                stop=["\n", "."]
+                num_predict=5, 
+                stop=["\n", ".", ",", " "],
+                keep_alive="30m"
             ).lower()
             
             print(f"🧠 [Visión IA]: \"{respuesta}\"")
@@ -95,19 +111,21 @@ class OllamaClient:
             return "error"
 
     def identificar_persona(self, imagen_base64):
+        """Modo describe: descripción concisa y natural en español (1 oración, ~2-3s de inferencia)."""
         prompt = (
-            "What do you see in front of the robot? Describe the scene in natural Spanish in one short sentence. "
-            "Do not output coordinates, boxes or numbers."
+            "Describe en una sola oración concisa, natural y directa en español lo que observas al frente. "
+            "Menciona personas, objetos principales o caminos despejados. No uses números ni viñetas."
         )
         try:
             print(f"🧠 Describiendo escena con {self.model}...")
-            # Perfil descriptivo: mayor temperatura para naturalidad, más tokens, sin paradas abruptas
+            # Perfil conciso y ágil: 45 tokens máximos, corte en punto o salto de línea
             desc = self.consultar(
                 prompt, 
                 imagen_base64, 
-                temperature=0.3, 
-                num_predict=80, 
-                stop=[]
+                temperature=0.2, 
+                num_predict=45, 
+                stop=["\n", "###"],
+                keep_alive="30m"
             )
             
             if desc.startswith("[") and desc.endswith("]"):

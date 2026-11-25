@@ -117,7 +117,7 @@ def hilo_exploracion():
     print("🚀 [EXPLORACIÓN] Hilo de exploración iniciado.")
     while modo_exploracion_evento.is_set() and not detener_evento.is_set():
         print("📷 Escaneando 3 vistas panorámicas...")
-        panorama_ruta = vision_client.capturar_tres_fotos(detener_evento)
+        panorama_ruta = vision_client.capturar_tres_fotos(detener_evento, en_blanco_y_negro=True)
         if panorama_ruta and os.path.exists(panorama_ruta) and not detener_evento.is_set():
             imagen_b64 = vision_client.convertir_imagen_a_base64(panorama_ruta)
             direccion = llm.preguntar_direccion(imagen_b64)
@@ -143,6 +143,9 @@ def main():
     hilo_proc = threading.Thread(target=hilo_procesamiento_voz, daemon=True)
     hilo_audio.start()
     hilo_proc.start()
+
+    # Precalentar el modelo multimodal Ollama en segundo plano durante el saludo
+    threading.Thread(target=llm.precalentar_modelo, daemon=True).start()
 
     tts.speak(f"Hola, soy {NOMBRE_ROBOT}. Estoy listo para tus comandos.")
     ultimo_tiempo_comando = time.time()
@@ -216,7 +219,7 @@ def main():
                 thread_exploracion.start()
 
             elif intent_id == "describe":
-                panorama_ruta = vision_client.capturar_tres_fotos(detener_evento)
+                panorama_ruta = vision_client.capturar_tres_fotos(detener_evento, en_blanco_y_negro=False)
                 if panorama_ruta and os.path.exists(panorama_ruta):
                     imagen_b64 = vision_client.convertir_imagen_a_base64(panorama_ruta)
                     desc = llm.identificar_persona(imagen_b64)
@@ -242,6 +245,7 @@ def main():
         except Exception:
             pass
         robot_client.cerrar()
+        llm.descargar_modelo()
 
 if __name__ == "__main__":
     main()
