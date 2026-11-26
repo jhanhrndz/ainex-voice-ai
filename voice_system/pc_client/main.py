@@ -25,7 +25,18 @@ for _base in _candidate_bases:
 
 warnings.filterwarnings("ignore")
 
-from config.settings import NOMBRE_ROBOT, TIEMPO_INACTIVIDAD_MAX, MAX_ANTIGUEDAD_SEGMENTO_SEG
+_PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+
+from config.settings import (
+    CAMERA_PORT,
+    DEPTH_BACKEND,
+    DIR_IP,
+    MAX_ANTIGUEDAD_SEGMENTO_SEG,
+    NOMBRE_ROBOT,
+    TIEMPO_INACTIVIDAD_MAX,
+)
 from config.intents import COMANDO_SOCKET
 from core.audio_capture import AudioCapture
 from core.stt_engine import STTEngine
@@ -114,21 +125,60 @@ def hilo_procesamiento_voz():
         procesar_audio_capturado(audio_bytes)
 
 def hilo_exploracion():
-    print("🚀 [EXPLORACIÓN] Hilo de exploración iniciado.")
-    while modo_exploracion_evento.is_set() and not detener_evento.is_set():
-        print("📷 Escaneando 3 vistas panorámicas...")
-        panorama_ruta = vision_client.capturar_tres_fotos(detener_evento, en_blanco_y_negro=True)
-        if panorama_ruta and os.path.exists(panorama_ruta) and not detener_evento.is_set():
-            imagen_b64 = vision_client.convertir_imagen_a_base64(panorama_ruta)
-            direccion = llm.preguntar_direccion(imagen_b64)
-            if direccion != "error" and not detener_evento.is_set():
-                print(f"👉 Dirección sugerida por IA: {direccion.upper()}")
-                robot_client.enviar_comando(direccion)
-                time.sleep(3.5)
-        
-        if modo_exploracion_evento.is_set() and not detener_evento.is_set():
-            time.sleep(0.5)
-    print("🛑 [EXPLORACIÓN] Hilo de exploración finalizado.")
+    """
+    Exploración autónoma Sim-to-Real a 10 Hz mediante visión monocular (ORION + ONNX)
+    y política Residual VFH + PPO. Sin dependencia ni fallback a Ollama VLM.
+    """
+    print(f"🚀 [EXPLORACIÓN RL] Iniciando pipeline Sim-to-Real (DepthBackend='{DEPTH_BACKEND}')...")
+    try:
+        from rl_simulation.perception.depth_bridge import DepthPerceptionBridge, LatestHttpFrameReader
+        from rl_simulation.perception.explore_controller import ExploreSim2RealController
+
+        depth_bridge = DepthPerceptionBridge(backend=DEPTH_BACKEND, lazy_load=False)
+        explore_ctrl = ExploreSim2RealController(require_policy=True)
+    except Exception as exc:
+        print(f"❌ [EXPLORACIÓN RL] No se pudo inicializar el modelo de profundidad/RL: {exc}")
+        tts.speak("No pude iniciar el modo de exploración autónoma por un error al cargar el modelo.")
+        modo_exploracion_evento.clear()
+        return
+
+    # Inclinar cámara ligeramente hacia abajo para observar obstáculos altos y de piso simultáneamente
+    robot_client.mover_camara("centro")
+    robot_client.inclinar_camara("abajo")
+    depth_bridge.reset()
+    explore_ctrl.reset()
+
+    reader = LatestHttpFrameReader(host=DIR_IP, port=CAMERA_PORT, poll_hz=15.0, timeout_s=0.8)
+    reader.start()
+
+    try:
+        control_period = 0.10  # 10 Hz
+        step_log_counter = 0
+        while modo_exploracion_evento.is_set() and not detener_evento.is_set():
+            t0 = time.perf_counter()
+            rgb, _ = reader.get_latest_frame()
+            if rgb is None:
+                time.sleep(0.05)
+                continue
+
+            depth_res = depth_bridge.process_frame(rgb)
+            ecmd = explore_ctrl.compute_command(depth_res.sectors, deterministic=True)
+            robot_client.enviar_comando(ecmd.to_tcp_line())
+
+            step_log_counter += 1
+            if step_log_counter % 10 == 0:
+                print(
+                    f"🧭 [EXPLORA RL] MinDist={ecmd.min_distance_m:.2f}m | "
+                    f"Depth={depth_res.latency_ms:.0f}ms | Cmd=({ecmd.cmd[0]:+.2f}, {ecmd.cmd[2]:+.2f})"
+                )
+
+            elapsed = time.perf_counter() - t0
+            if elapsed < control_period:
+                time.sleep(control_period - elapsed)
+    finally:
+        reader.stop()
+        robot_client.enviar_comando("parar")
+        print("🛑 [EXPLORACIÓN RL] Hilo de exploración finalizado.")
 
 def main():
     global app_activa, ultimo_tiempo_comando
@@ -211,8 +261,8 @@ def main():
             detener_evento.clear()
 
             if intent_id == "explora":
-                print(f"\n🚀 [{NOMBRE_ROBOT} - MODO EXPLORACIÓN ACTIVADO] Navegando con Ollama...")
-                tts.speak("Modo exploración activado.")
+                print(f"\n🚀 [{NOMBRE_ROBOT} - MODO EXPLORACIÓN RL ACTIVADO] Visión Monocular + PPO (10 Hz)...")
+                tts.speak("Modo exploración autónoma activado.")
                 detener_evento.clear()
                 modo_exploracion_evento.set()
                 thread_exploracion = threading.Thread(target=hilo_exploracion, daemon=True)

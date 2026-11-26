@@ -34,6 +34,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=128, help="PPO minibatch size")
     parser.add_argument("--ent-coef", type=float, default=0.005, help="Entropy coefficient")
     parser.add_argument("--no-dr", action="store_true", help="Disable Domain Randomization")
+    parser.add_argument(
+        "--mode",
+        type=str,
+        default="goal",
+        choices=["goal", "explore_sim2real"],
+        help="Navigation task mode: 'goal' (28D) or 'explore_sim2real' (22D head_cam + IMU only)",
+    )
     parser.add_argument("--resume", type=str, default=None, help="Path to existing policy .zip to resume from")
     return parser.parse_args()
 
@@ -59,9 +66,13 @@ def main() -> None:
 
     n_envs = max(1, args.n_envs)
     enable_dr = not args.no_dr
+    task_mode = args.mode
+    policy_stem = "ainex_explore_sim2real" if task_mode == "explore_sim2real" else "ainex_navigation"
+    ckpt_prefix = "explore_ckpt" if task_mode == "explore_sim2real" else "nav_ckpt"
+    print(f"Task Mode:           {task_mode}")
 
     def make_env():
-        return AiNexNavigationEnv(enable_domain_randomization=enable_dr)
+        return AiNexNavigationEnv(enable_domain_randomization=enable_dr, task_mode=task_mode)
 
     if n_envs > 1:
         sub_env = SubprocVecEnv([make_env for _ in range(n_envs)])
@@ -69,7 +80,7 @@ def main() -> None:
         sub_env = DummyVecEnv([make_env])
     monitored = VecMonitor(sub_env)
 
-    norm_file = chk_dir / "ainex_navigation_norm.pkl"
+    norm_file = chk_dir / f"{policy_stem}_norm.pkl"
     if args.resume and norm_file.is_file():
         print(f"[INFO] Loading existing VecNormalize statistics from {norm_file}")
         vec_env = VecNormalize.load(str(norm_file), monitored)
@@ -125,7 +136,7 @@ def main() -> None:
     chk_cb = CheckpointCallback(
         save_freq=max(1000, 25000 // n_envs),
         save_path=str(chk_dir),
-        name_prefix="nav_ckpt",
+        name_prefix=ckpt_prefix,
         save_vecnormalize=True,
     )
 
@@ -133,13 +144,13 @@ def main() -> None:
         model.learn(
             total_timesteps=args.timesteps,
             callback=[telem_cb, chk_cb],
-            tb_log_name="nav_hierarchical",
+            tb_log_name=f"nav_{task_mode}",
             reset_num_timesteps=not bool(args.resume),
         )
     except KeyboardInterrupt:
         print("\n[INFO] Entrenamiento interrumpido por el usuario.")
     finally:
-        save_file = chk_dir / "ainex_navigation_policy.zip"
+        save_file = chk_dir / f"{policy_stem}_policy.zip"
         model.save(str(save_file))
         vec_env.save(str(norm_file))
         print(f"\n[OK] Navigation policy saved: {save_file}")

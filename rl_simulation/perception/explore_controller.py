@@ -1,0 +1,218 @@
+"""
+Sim-to-Real Autonomous Exploration Controller (Zero MuJoCo Dependency).
+
+Runs the identical 10 Hz Residual VFH + PPO exploration pipeline on BOTH:
+- The MuJoCo Digital Twin (via SyntheticCameraServer on 127.0.0.1:8080 + TCP 9000)
+- The physical Hiwonder AiNex robot Nelson (via head RGB camera on <ROBOT_IP>:8080 + TCP 9000)
+
+Inputs (strictly real sensors):
+- 16 metric obstacle sectors from `DepthPerceptionBridge` (head_cam RGB -> ONNX depth)
+- 3 IMU signals (roll, pitch, yaw_rate) [defaults to 0 when operating camera-only over HTTP]
+- 3 prior residual actions
+Output:
+- Continuous normalized velocity command `[v_x, v_y, w_yaw]` in `[-1, 1]^3`, formatted
+  for TCP as `vel <vx> <vy> <rot>`.
+"""
+from __future__ import annotations
+
+import logging
+import pickle
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional, Tuple
+
+import numpy as np
+
+logger = logging.getLogger("ExploreSim2RealController")
+
+DEFAULT_MODEL_PATH = (
+    Path(__file__).resolve().parent.parent
+    / "logs"
+    / "checkpoints"
+    / "navigation"
+    / "ainex_explore_sim2real_policy.zip"
+)
+DEFAULT_NORM_PATH = (
+    Path(__file__).resolve().parent.parent
+    / "logs"
+    / "checkpoints"
+    / "navigation"
+    / "ainex_explore_sim2real_norm.pkl"
+)
+
+
+def compute_explore_vfh_prior(
+    depth_sectors: np.ndarray,
+    turn_commit_dir: float,
+    turn_commit_steps: int,
+    max_range_m: float = 2.0,
+) -> Tuple[np.ndarray, float, int]:
+    """
+    Pure sensor-only frontal VFH exploration prior matching `AiNexNavigationEnv`
+    in `explore_sim2real` mode (head_cam FOV +-37.6 deg, 2 bands x 8 sectors).
+    """
+    r_upper = depth_sectors[0:8] * max_range_m
+    r_lower = depth_sectors[8:16] * max_range_m
+    r = np.minimum(r_upper, r_lower)
+
+    min_center = float(np.min(r[2:6]))
+    min_all = float(np.min(r))
+    right_score = float(np.mean(r[0:4]))
+    left_score = float(np.mean(r[4:8]))
+
+    obstacle_ahead = (min_center < 1.15) or (min_all < 0.90)
+    if obstacle_ahead:
+        if turn_commit_steps <= 0 or turn_commit_dir == 0.0:
+            turn_commit_dir = 1.0 if left_score >= right_score else -1.0
+        turn_commit_steps = 10
+    elif turn_commit_steps > 0:
+        turn_commit_steps -= 1
+
+    if obstacle_ahead or turn_commit_steps > 0:
+        if min_center < 0.72 or min_all < 0.55:
+            a_vx = -1.0
+            a_w = float(turn_commit_dir)
+            a_vy = float(0.25 * turn_commit_dir)
+        else:
+            speed_clear = float(np.clip((min_center - 0.65) / 0.55, 0.0, 0.75))
+            a_vx = 2.0 * speed_clear - 1.0
+            a_w = float(turn_commit_dir * 0.85)
+            a_vy = float(0.15 * turn_commit_dir)
+    else:
+        flank_bias = float(np.clip((left_score - right_score) * 0.40, -0.30, 0.30))
+        a_vx = 0.85
+        a_vy = 0.0
+        a_w = flank_bias
+
+    cmd = np.array([a_vx, a_vy, a_w], dtype=np.float32)
+    return cmd, turn_commit_dir, turn_commit_steps
+
+
+@dataclass
+class ExploreCommand:
+    """Normalized velocity command and physical gait parameters."""
+
+    cmd: np.ndarray        # [a_vx, a_vy, a_w] in [-1, 1]^3
+    x_amplitude: float     # meters [0.000 .. 0.028]
+    y_amplitude: float     # meters [-0.008 .. +0.008]
+    rotation_deg: float    # deg/step [-25 .. +25] (+right in GaitManager, -left)
+    step_velocity: float   # [2.8 .. 3.5]
+    min_distance_m: float
+
+    def to_tcp_line(self) -> str:
+        """Format continuous 10 Hz velocity command for TCP server."""
+        return f"vel {self.cmd[0]:.3f} {self.cmd[1]:.3f} {self.cmd[2]:.3f}"
+
+
+class ExploreSim2RealController:
+    """
+    Standalone 10 Hz Residual VFH + PPO exploration controller.
+    Works with zero MuJoCo dependency for both simulation and physical deployment.
+    """
+
+    def __init__(
+        self,
+        model_path: Optional[Path] = None,
+        norm_path: Optional[Path] = None,
+        residual_scale: float = 0.60,
+        max_range_m: float = 2.0,
+        require_policy: bool = False,
+    ) -> None:
+        self.model_path = Path(model_path or DEFAULT_MODEL_PATH)
+        self.norm_path = Path(norm_path or DEFAULT_NORM_PATH)
+        self.residual_scale = float(residual_scale)
+        self.max_range_m = float(max_range_m)
+
+        self._ppo = None
+        self._obs_mean: Optional[np.ndarray] = None
+        self._obs_var: Optional[np.ndarray] = None
+        self._clip_obs: float = 10.0
+
+        self._prev_action = np.zeros(3, dtype=np.float32)
+        self._turn_commit_dir = 0.0
+        self._turn_commit_steps = 0
+
+        self._load_policy(require_policy=require_policy)
+
+    @property
+    def has_ppo_policy(self) -> bool:
+        return self._ppo is not None
+
+    def _load_policy(self, require_policy: bool = False) -> None:
+        if not self.model_path.is_file():
+            msg = f"Explore Sim2Real PPO policy not found: {self.model_path}"
+            if require_policy:
+                raise FileNotFoundError(msg)
+            logger.warning("%s (falling back to VFH prior only)", msg)
+            return
+
+        from stable_baselines3 import PPO
+
+        self._ppo = PPO.load(str(self.model_path), device="cpu")
+        if self.norm_path.is_file():
+            try:
+                with open(self.norm_path, "rb") as f:
+                    vec_norm = pickle.load(f)
+                self._obs_mean = np.asarray(vec_norm.obs_rms.mean, dtype=np.float32)
+                self._obs_var = np.asarray(vec_norm.obs_rms.var, dtype=np.float32)
+                self._clip_obs = float(getattr(vec_norm, "clip_obs", 10.0))
+            except Exception as exc:
+                logger.warning("Could not load VecNormalize stats from %s: %s", self.norm_path, exc)
+        logger.info("Loaded Explore Sim2Real PPO policy: %s", self.model_path)
+
+    def reset(self) -> None:
+        self._prev_action[:] = 0.0
+        self._turn_commit_dir = 0.0
+        self._turn_commit_steps = 0
+
+    def _normalize_obs(self, obs: np.ndarray) -> np.ndarray:
+        if self._obs_mean is None or self._obs_var is None:
+            return obs
+        normed = (obs - self._obs_mean) / np.sqrt(self._obs_var + 1e-8)
+        return np.clip(normed, -self._clip_obs, self._clip_obs).astype(np.float32)
+
+    def compute_command(
+        self,
+        depth_sectors: np.ndarray,
+        imu_roll_pitch_wz: Tuple[float, float, float] = (0.0, 0.17, 0.0),
+        deterministic: bool = True,
+    ) -> ExploreCommand:
+        """Compute next 10 Hz velocity command from 16 depth sectors and IMU."""
+        sectors = np.clip(np.asarray(depth_sectors, dtype=np.float32).reshape(16), 0.0, 1.0)
+        obs = np.concatenate([
+            sectors,
+            np.asarray(imu_roll_pitch_wz, dtype=np.float32),
+            self._prev_action,
+        ]).astype(np.float32)
+
+        prior_cmd, self._turn_commit_dir, self._turn_commit_steps = compute_explore_vfh_prior(
+            sectors,
+            self._turn_commit_dir,
+            self._turn_commit_steps,
+            max_range_m=self.max_range_m,
+        )
+
+        if self._ppo is not None:
+            obs_in = self._normalize_obs(obs)
+            residual_action, _ = self._ppo.predict(obs_in, deterministic=deterministic)
+            residual_action = np.clip(np.asarray(residual_action, dtype=np.float32), -1.0, 1.0)
+        else:
+            residual_action = np.zeros(3, dtype=np.float32)
+
+        cmd = np.clip(prior_cmd + self.residual_scale * residual_action, -1.0, 1.0).astype(np.float32)
+        self._prev_action = residual_action.copy()
+
+        v_x_norm = float((cmd[0] + 1.0) * 0.5)
+        x_amp = 0.028 * v_x_norm
+        y_amp = float(cmd[1]) * 0.008
+        rot_deg = -float(cmd[2]) * 25.0
+        step_vel = 2.8 + 0.7 * v_x_norm
+
+        return ExploreCommand(
+            cmd=cmd,
+            x_amplitude=x_amp,
+            y_amplitude=y_amp,
+            rotation_deg=rot_deg,
+            step_velocity=step_vel,
+            min_distance_m=float(np.min(sectors) * self.max_range_m),
+        )

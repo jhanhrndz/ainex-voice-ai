@@ -107,6 +107,8 @@ class InteractiveVoiceSimulationServer:
         base_pose: str = "walk_ready",
         with_camera: bool = False,
         camera_port: int = 8080,
+        use_rl: bool = False,
+        depth_backend: str = "raycast",
     ) -> None:
         if host not in ALLOWED_LOOPBACK_HOSTS:
             raise ValueError(
@@ -119,6 +121,8 @@ class InteractiveVoiceSimulationServer:
         self.base_pose_name = base_pose
         self.with_camera = bool(with_camera)
         self.camera_port = int(camera_port)
+        self.use_rl = bool(use_rl)
+        self.depth_backend = str(depth_backend)
 
         # Assets & paths
         self.scene_xml_path = Path(scene_xml_path or (ASSETS_DIR / "scene.xml"))
@@ -179,6 +183,22 @@ class InteractiveVoiceSimulationServer:
         self._active_schedule: Optional[np.ndarray] = None
         self._schedule_step_idx: int = 0
         self._walking_timer: float = 0.0
+        self._vel_watchdog_timer: float = 0.0
+
+        # Unified 3-Task RL Controller (Tasks 1, 2, 3) when use_rl=True
+        self._rl_controller: Optional[Any] = None
+        self._rl_step_accum_s: float = 0.0
+        self._rl_explore_accum_s: float = 0.0
+        self._rl_use_loco_for_walk: bool = False
+        if self.use_rl:
+            from rl_simulation.bridge.rl_policy_controller import RLPolicyController
+
+            self._rl_controller = RLPolicyController(
+                model=self._model,
+                data=self._data,
+                adapter=self._adapter_nelson,
+                depth_backend=self.depth_backend,
+            )
 
         # Networking & Concurrency
         self._running: bool = False
@@ -386,6 +406,8 @@ class InteractiveVoiceSimulationServer:
             self._active_schedule = None
             self._schedule_step_idx = 0
             self._walking_timer = 0.0
+            self._vel_watchdog_timer = 0.0
+            self._rl_use_loco_for_walk = False
             self._robot_status = "STOPPED"
             self._current_command = raw_cmd
             self._active_profile = "hiwonder_urdf_raw"
@@ -397,15 +419,100 @@ class InteractiveVoiceSimulationServer:
             self._servo_model.command_pulses(self._current_target_pulses)
             self._gait_manager.enable()
             return True
-        elif cmd == "adelante":
-            logger.info("Locomotion forward commanded (duration=3.0s)")
+        elif cmd.startswith("vel "):
+            parts = cmd.split()
+            if len(parts) >= 4:
+                try:
+                    a_vx = float(np.clip(float(parts[1]), -1.0, 1.0))
+                    a_vy = float(np.clip(float(parts[2]), -1.0, 1.0))
+                    a_w = float(np.clip(float(parts[3]), -1.0, 1.0))
+                except ValueError:
+                    logger.warning("Malformed vel command: '%s'", raw_cmd)
+                    return False
+                v_x_norm = (a_vx + 1.0) * 0.5
+                x_amp = 0.028 * v_x_norm
+                y_amp = a_vy * 0.008
+                rot_deg = -a_w * 25.0
+                step_vel = 2.8 + 0.7 * v_x_norm
+                self._active_schedule = None
+                self._rl_use_loco_for_walk = False
+                self._active_profile = "nelson_empirical"
+                self._servo_model.adapter = self._adapter_nelson
+                self._gait_manager.enable()
+                self._gait_manager.move(
+                    step_velocity=step_vel,
+                    x_amplitude=x_amp,
+                    y_amplitude=y_amp,
+                    rotation_angle=rot_deg,
+                )
+                self._walking_timer = 0.0
+                self._vel_watchdog_timer = 0.65
+                self._robot_status = "WALKING"
+                self._current_command = raw_cmd
+                return True
+            return False
+        elif cmd in ("explora", "navega", "modo_exploracion"):
+            logger.info("Autonomous Sim-to-Real Exploration command received (%s)", raw_cmd)
+            if self._rl_controller is None:
+                from rl_simulation.bridge.rl_policy_controller import RLPolicyController
+
+                self._rl_controller = RLPolicyController(
+                    model=self._model,
+                    data=self._data,
+                    adapter=self._adapter_nelson,
+                    depth_backend=self.depth_backend,
+                )
+            self._rl_controller.reset_exploration()
             self._active_schedule = None
-            self._active_profile = "hiwonder_urdf_raw"
-            self._servo_model.adapter = self._adapter_raw
+            self._walking_timer = 0.0
+            self._vel_watchdog_timer = 0.0
+            self._rl_explore_accum_s = 0.10  # trigger immediate first 10 Hz decision
+            self._active_profile = "nelson_empirical"
+            self._servo_model.adapter = self._adapter_nelson
+            self._head_pulses[23] = 500
+            self._head_pulses[24] = 430
+            self._target_head_pulses[23] = 500.0
+            self._target_head_pulses[24] = 430.0
             self._gait_manager.enable()
-            self._gait_manager.move(step_velocity=3, x_amplitude=0.02, y_amplitude=0, rotation_angle=0)
+            self._gait_manager.move(step_velocity=3.0, x_amplitude=0.015, y_amplitude=0.0, rotation_angle=0.0)
+            self._robot_status = "EXPLORING"
+            self._current_command = raw_cmd
+            return True
+        elif cmd == "adelante":
+            logger.info("Locomotion forward commanded (duration=3.0s, rl=%s)", bool(self._rl_controller and self._rl_controller.has_locomotion_policy))
+            self._active_schedule = None
+            self._vel_watchdog_timer = 0.0
+            if self._rl_controller is not None and self._rl_controller.has_locomotion_policy:
+                self._rl_controller.reset_locomotion()
+                self._rl_step_accum_s = 0.02
+                self._rl_use_loco_for_walk = True
+                self._active_profile = "nelson_empirical"
+                self._servo_model.adapter = self._adapter_nelson
+                self._gait_manager.enable()
+                self._gait_manager.move(step_velocity=3.0, x_amplitude=0.02, y_amplitude=0, rotation_angle=0)
+            else:
+                self._rl_use_loco_for_walk = False
+                self._active_profile = "hiwonder_urdf_raw"
+                self._servo_model.adapter = self._adapter_raw
+                self._gait_manager.enable()
+                self._gait_manager.move(step_velocity=3, x_amplitude=0.02, y_amplitude=0, rotation_angle=0)
             self._walking_timer = 3.0
             self._robot_status = "WALKING"
+            self._current_command = raw_cmd
+            return True
+        elif cmd in ("levantate", "recuperate", "parate", "lie_to_stand", "recline_to_stand") and self._rl_controller is not None and self._rl_controller.has_standup_policy:
+            req_mode = "supine" if cmd in ("parate", "recline_to_stand") else None
+            chosen_mode = self._rl_controller.start_standup(requested_mode=req_mode)
+            logger.info("[RL Task 2] Closed-loop Residual Standup Recovery started (mode=%s)", chosen_mode)
+            self._gait_manager.stop()
+            self._gait_manager.disable()
+            self._active_schedule = None
+            self._walking_timer = 0.0
+            self._vel_watchdog_timer = 0.0
+            self._rl_step_accum_s = 0.02
+            self._active_profile = "nelson_empirical"
+            self._servo_model.adapter = self._adapter_nelson
+            self._robot_status = "RL_STANDUP"
             self._current_command = raw_cmd
             return True
         elif cmd == "atras":
@@ -566,24 +673,84 @@ class InteractiveVoiceSimulationServer:
                     self._current_target_pulses[24] = float(self._current_head_pulses[24])
                     self._servo_model.command_pulses(self._current_target_pulses)
 
+            elif self._robot_status == "RL_STANDUP" and self._rl_controller is not None:
+                self._rl_step_accum_s += self.dt
+                if self._rl_step_accum_s >= 0.02 - 1e-9:
+                    self._rl_step_accum_s = 0.0
+                    pulses, done = self._rl_controller.step_standup_50hz(dt=0.02)
+                    pulses[23] = float(self._current_head_pulses[23])
+                    pulses[24] = float(self._current_head_pulses[24])
+                    self._current_target_pulses = pulses
+                    self._servo_model.adapter = self._adapter_nelson
+                    self._servo_model.command_pulses(pulses)
+                    if done:
+                        logger.info("[RL Task 2] Standup recovery completed; returning to STANDBY")
+                        self._robot_status = "STANDBY"
+                        self._gait_manager.enable()
+
+            elif self._robot_status == "EXPLORING" and self._rl_controller is not None:
+                self._rl_explore_accum_s += self.dt
+                if self._rl_explore_accum_s >= 0.10 - 1e-9:
+                    self._rl_explore_accum_s = 0.0
+                    ecmd = self._rl_controller.step_explore_10hz()
+                    self._gait_manager.move(
+                        step_velocity=ecmd.step_velocity,
+                        x_amplitude=ecmd.x_amplitude,
+                        y_amplitude=ecmd.y_amplitude,
+                        rotation_angle=ecmd.rotation_deg,
+                    )
+                pulses = self._gait_manager.step(self.dt)
+                phi = self._gait_manager._phase
+                arm_swing = 45.0 * math.sin(phi)
+                for sid, val in self._rl_controller.natural_arm_pulses.items():
+                    pulses[sid] = float(val)
+                pulses[13] = float(self._rl_controller.natural_arm_pulses[13] - arm_swing)
+                pulses[14] = float(self._rl_controller.natural_arm_pulses[14] - arm_swing)
+                pulses[23] = float(self._current_head_pulses[23])
+                pulses[24] = float(self._current_head_pulses[24])
+                self._current_target_pulses = pulses
+                self._servo_model.adapter = self._adapter_nelson
+                self._servo_model.command_pulses(pulses)
+
             elif self._robot_status == "WALKING" or self._gait_manager.is_walking:
-                if self._walking_timer > 0.0:
+                if self._vel_watchdog_timer > 0.0:
+                    self._vel_watchdog_timer -= self.dt
+                    if self._vel_watchdog_timer <= 0.0:
+                        logger.info("Continuous vel watchdog expired; initiating safe gait stop")
+                        self._gait_manager.stop()
+                elif self._walking_timer > 0.0:
                     self._walking_timer -= self.dt
                     if self._walking_timer <= 0.0:
                         logger.info("Locomotion timer expired; initiating gait stop")
                         self._gait_manager.stop()
+                        self._rl_use_loco_for_walk = False
 
-                pulses = self._gait_manager.step(self.dt)
-                pulses[23] = float(self._current_head_pulses[23])
-                pulses[24] = float(self._current_head_pulses[24])
-                self._current_target_pulses = pulses
-                base_adap = self.base_adapter
-                self._active_profile = base_adap.profile_name
-                self._servo_model.adapter = base_adap
-                self._servo_model.command_pulses(pulses)
+                if self._rl_use_loco_for_walk and self._rl_controller is not None:
+                    self._rl_step_accum_s += self.dt
+                    if self._rl_step_accum_s >= 0.02 - 1e-9:
+                        self._rl_step_accum_s = 0.0
+                        pulses = self._rl_controller.step_locomotion_50hz(self._gait_manager, dt=0.02)
+                        pulses[23] = float(self._current_head_pulses[23])
+                        pulses[24] = float(self._current_head_pulses[24])
+                        self._current_target_pulses = pulses
+                        self._servo_model.adapter = self._adapter_nelson
+                        self._servo_model.command_pulses(pulses)
+                else:
+                    pulses = self._gait_manager.step(self.dt)
+                    pulses[23] = float(self._current_head_pulses[23])
+                    pulses[24] = float(self._current_head_pulses[24])
+                    self._current_target_pulses = pulses
+                    active_adap = (
+                        self._adapter_nelson
+                        if self._active_profile == "nelson_empirical"
+                        else self.base_adapter
+                    )
+                    self._servo_model.adapter = active_adap
+                    self._servo_model.command_pulses(pulses)
 
                 if not self._gait_manager.is_walking:
                     self._robot_status = "STANDBY"
+                    self._rl_use_loco_for_walk = False
 
             else:
                 # STANDBY or STOPPED: hold current target pose overlaid with head servos
@@ -846,14 +1013,35 @@ def main() -> None:
         default=8080,
         help="Port for synthetic camera HTTP server (default 8080).",
     )
+    parser.add_argument(
+        "--scene",
+        type=str,
+        default=None,
+        help="Optional MuJoCo scene XML path (e.g. rl_simulation/assets/scene_obstacles.xml).",
+    )
+    parser.add_argument(
+        "--use-rl",
+        action="store_true",
+        help="Enable trained Residual RL policies for Tasks 1 (Locomotion), 2 (Standup), and 3 (Explore).",
+    )
+    parser.add_argument(
+        "--depth-backend",
+        type=str,
+        default="raycast",
+        choices=["raycast", "midas_orion", "depth_anything_metric"],
+        help="Perception backend for internal 'explora' command (default: raycast).",
+    )
     args = parser.parse_args()
 
     server = InteractiveVoiceSimulationServer(
         host=args.host,
         port=args.port,
         visual=not args.headless,
+        scene_xml_path=args.scene,
         with_camera=args.with_camera,
         camera_port=args.camera_port,
+        use_rl=args.use_rl,
+        depth_backend=args.depth_backend,
     )
     try:
         server.serve_forever()

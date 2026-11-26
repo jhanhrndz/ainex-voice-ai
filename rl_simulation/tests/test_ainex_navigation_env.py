@@ -183,3 +183,38 @@ def test_lidar_ignores_nav_target_marker(nav_env: AiNexNavigationEnv):
     obs = nav_env._get_obs()
     min_lidar_dist = float(np.min(obs[0:16]) * nav_env.max_lidar_range)
     assert min_lidar_dist > 1.5, f"LiDAR falsely detected nav_target marker at {min_lidar_dist:.2f}m"
+
+
+def test_explore_sim2real_mode_compliance_and_real_sensors():
+    """Verify explore_sim2real mode uses strictly 22D real sensors (head_cam + IMU + prev_action) and passes check_env."""
+    env = AiNexNavigationEnv(task_mode="explore_sim2real", enable_domain_randomization=True)
+    try:
+        assert env.observation_space.shape == (22,)
+        assert env.action_space.shape == (3,)
+        check_env(env.unwrapped)
+
+        obs, info = env.reset(seed=99)
+        assert obs.shape == (22,)
+        assert np.all(obs[0:16] >= 0.0) and np.all(obs[0:16] <= 1.0)
+        # Head tilt must be tilted slightly downward for floor/shoe visibility (pulse 430)
+        assert env.natural_arm_base_pulses[24] == 430
+
+        obs2, reward, terminated, truncated, info2 = env.step(np.zeros(3, dtype=np.float32))
+        assert obs2.shape == (22,)
+        assert isinstance(reward, float)
+        assert "path_length" in info2
+    finally:
+        env.close()
+
+
+def test_goal_spawn_never_inside_chair_or_table():
+    """Verify nav_target stays clear of obstacles across 40 randomized resets."""
+    env = AiNexNavigationEnv(task_mode="goal", enable_domain_randomization=False)
+    try:
+        for s in range(40):
+            env.reset(seed=1000 + s)
+            tx, ty = float(env.target_pos[0]), float(env.target_pos[1])
+            cx, cy = env.data.mocap_pos[env.obstacle_mocap_ids["obs_chair"]][:2]
+            assert math.hypot(tx - cx, ty - cy) > 0.35, f"Goal spawned under chair at seed {1000+s}"
+    finally:
+        env.close()

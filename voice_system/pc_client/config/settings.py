@@ -41,6 +41,11 @@ MODEL_NAME = "qwen2.5vl:3b"
 # Selección de backend: 'physical' (por defecto) o 'simulation'
 ROBOT_BACKEND = os.environ.get("ROBOT_BACKEND", "physical").lower()
 
+# Backend de profundidad monocular para exploración autónoma RL ("Nelson, explora")
+# Opciones: "midas_orion" (~14.8 FPS CPU, 0 VRAM) | "depth_anything_metric" (MAE 3.6cm, ~5 FPS CPU)
+DEPTH_BACKEND = os.environ.get("DEPTH_BACKEND", "midas_orion").lower()
+CAMERA_PORT = int(os.environ.get("CAMERA_PORT", "8080"))
+
 if ROBOT_BACKEND == "simulation":
     DIR_IP = "127.0.0.1"
     ROBOT_PORT = int(os.environ.get("ROBOT_PORT", "9000"))

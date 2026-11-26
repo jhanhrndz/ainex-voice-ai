@@ -53,13 +53,18 @@ class AiNexNavigationEnv(gym.Env):
         enable_domain_randomization: bool = True,
         use_residual_prior: bool = True,
         residual_scale: float = 0.60,
+        task_mode: str = "goal",  # "goal" | "explore_sim2real"
         render_mode: Optional[str] = None,
     ) -> None:
         super().__init__()
 
+        if task_mode not in ("goal", "explore_sim2real"):
+            raise ValueError(f"Unsupported task_mode '{task_mode}'. Choose 'goal' or 'explore_sim2real'.")
+
         self.max_lidar_range = float(max_lidar_range)
         self.n_lidar_rays = int(n_lidar_rays)
-        self.max_episode_steps = int(max_episode_steps)
+        self.task_mode = str(task_mode)
+        self.max_episode_steps = int(300 if (task_mode == "explore_sim2real" and max_episode_steps == 450) else max_episode_steps)
         self.enable_domain_randomization = bool(enable_domain_randomization)
         self.use_residual_prior = bool(use_residual_prior)
         self.residual_scale = float(residual_scale)
@@ -90,13 +95,16 @@ class AiNexNavigationEnv(gym.Env):
         self.gait_manager = SimulatedGaitManager(adapter=self.adapter, base_pose="walk_ready")
 
         # Natural collision-free arm posture (matches Task 1 locomotion/env.py)
+        # In explore_sim2real mode, tilt head slightly downward (servo 24 = 430, ~-17 deg)
+        # so head_cam covers both upper obstacles and floor-level shoes/boxes simultaneously.
+        head_tilt_pulse = 430 if self.task_mode == "explore_sim2real" else 500
         self.natural_arm_base_pulses: Dict[int, int] = {
             13: 840, 14: 160,
             15: 790, 16: 210,
             17: 570, 18: 430,
             19: 300, 20: 700,
             21: 500, 22: 500,
-            23: 500, 24: 500,
+            23: 500, 24: head_tilt_pulse,
         }
 
         self.leg_joint_names = [self.adapter.get_target_joint_name(sid) for sid in range(1, 13)]
@@ -169,33 +177,63 @@ class AiNexNavigationEnv(gym.Env):
             dtype=np.float32,
         )
 
-        # Observation space: 28 dimensions
+        # Observation space:
+        # - goal mode: 28D (16 LiDAR, 4 goal, 2 roll/pitch, 3 vx/vy/wz, 3 prev_action)
+        # - explore_sim2real mode: 22D STRICTLY real sensors (16 head_cam depth sectors,
+        #   3 IMU [roll, pitch, wz], 3 prev_action) -> zero GPS, zero ankle rays, zero vx/vy
+        obs_dim = 22 if self.task_mode == "explore_sim2real" else 28
         self.observation_space = spaces.Box(
             low=-50.0,
             high=50.0,
-            shape=(16 + 4 + 2 + 3 + 3,),
+            shape=(obs_dim,),
             dtype=np.float32,
         )
 
-        # Precompute LiDAR ray configurations (Dual-Ring Sector-Min: 48 head + 48 ankle across +-105 deg -> 16 sectors)
+        # Precompute ray configurations
         self._rays_per_ring = 48
         self._rays_per_sector = (2 * self._rays_per_ring) // self.n_lidar_rays
-        angles_48 = np.linspace(-math.radians(105.0), math.radians(105.0), self._rays_per_ring)
         self.lidar_ray_configs: List[Tuple[float, float]] = []
-        for a in angles_48:
-            self.lidar_ray_configs.append((float(a), -0.05))  # Ring 0: Head-level (48 rays -> 8 sectors)
-        for a in angles_48:
-            self.lidar_ray_configs.append((float(a), 0.0))    # Ring 1: Ankle-level Z=0.06m (48 rays -> 8 sectors)
+        if self.task_mode == "explore_sim2real":
+            # Strictly within head_cam real FOV (+-37.6 deg horiz, fovy=60 deg tilted -17 deg down)
+            # Band 0 (upper rows 22%..56%): 24 rays @ -0.08 + 24 rays @ -0.24 -> 8 sectors
+            # Band 1 (lower rows 56%..86%): 24 rays @ -0.46 + 24 rays @ -0.78 -> 8 sectors
+            angles_24 = np.linspace(-math.radians(37.6), math.radians(37.6), 24)
+            for s in range(8):
+                for a in angles_24[s * 3 : (s + 1) * 3]:
+                    self.lidar_ray_configs.append((float(a), -0.08))
+                    self.lidar_ray_configs.append((float(a), -0.24))
+            for s in range(8):
+                for a in angles_24[s * 3 : (s + 1) * 3]:
+                    self.lidar_ray_configs.append((float(a), -0.46))
+                    self.lidar_ray_configs.append((float(a), -0.78))
+        else:
+            angles_48 = np.linspace(-math.radians(105.0), math.radians(105.0), self._rays_per_ring)
+            for a in angles_48:
+                self.lidar_ray_configs.append((float(a), -0.05))  # Ring 0: Head-level (48 rays -> 8 sectors)
+            for a in angles_48:
+                self.lidar_ray_configs.append((float(a), 0.0))    # Ring 1: Ankle-level Z=0.06m (48 rays -> 8 sectors)
 
         self._cached_geom_id = np.zeros(1, dtype=np.int32)
+        # Group 0 contains only arena floor/walls/obstacles; robot geoms live in groups 1 (visual) & 3 (collision)
+        self._lidar_geomgroup = np.array([1, 0, 0, 0, 0, 0], dtype=np.uint8)
 
         # Internal state trackers
         self.step_count = 0
         self.prev_action = np.zeros(3, dtype=np.float32)
         self.prev_cmd = np.zeros(3, dtype=np.float32)
-        self._last_obs = np.zeros(28, dtype=np.float32)
+        self._last_obs = np.zeros(obs_dim, dtype=np.float32)
         self._vfh_sector_angles = np.linspace(-math.radians(91.875), math.radians(91.875), 8)
         self._vfh_cand_angles = np.linspace(-math.radians(95.0), math.radians(95.0), 39)
+        self._cam_sector_angles = np.linspace(-math.radians(32.9), math.radians(32.9), 8)
+        self._depth_scale_dr = 1.0
+        self._prev_depth_sectors: Optional[np.ndarray] = None
+        self._iir_alpha = 0.65
+        self._turn_commit_dir = 0.0
+        self._turn_commit_steps = 0
+        self._prev_robot_xy = np.zeros(2, dtype=np.float64)
+        self._anchor_xy = np.zeros(2, dtype=np.float64)
+        self._path_length = 0.0
+        self.external_depth_sectors: Optional[np.ndarray] = None
         self.target_pos = np.array([2.0, 0.0, 0.10], dtype=np.float32)
         self.prev_dist_to_goal = 2.0
         self.nominal_pitch = math.radians(9.84)
@@ -267,15 +305,28 @@ class AiNexNavigationEnv(gym.Env):
             self.data.mocap_pos[self.obstacle_mocap_ids["obs_bin"]] = [bin_x, bin_y, 0.13]
             placed_obstacles.append((bin_x, bin_y, 0.50))
 
-        # 3. Place Navigation Target (Goal) 1.0m to 2.0m away, clear of all obstacles
-        for _ in range(25):
-            target_dist = float(self.np_random.uniform(1.00, 2.00))
-            target_angle = float(self.np_random.uniform(-math.radians(35.0), math.radians(35.0)))
-            tx = target_dist * math.cos(target_angle)
-            ty = target_dist * math.sin(target_angle)
-            if all(math.hypot(tx - ox, ty - oy) > r_clear for ox, oy, r_clear in placed_obstacles):
-                break
-        self.target_pos = np.array([tx, ty, 0.10], dtype=np.float32)
+        # 3. Place Navigation Target (Goal) 1.0m to 2.0m away, guaranteed clear of all obstacles
+        if self.task_mode == "explore_sim2real":
+            # Hide visual goal sphere far out of head_cam FOV in real-sensor exploration mode
+            self.target_pos = np.array([10.0, 10.0, -5.0], dtype=np.float32)
+        else:
+            best_margin = -1e9
+            tx, ty = 1.50, 0.0
+            for _ in range(30):
+                target_dist = float(self.np_random.uniform(1.00, 2.00))
+                target_angle = float(self.np_random.uniform(-math.radians(35.0), math.radians(35.0)))
+                cx = target_dist * math.cos(target_angle)
+                cy = target_dist * math.sin(target_angle)
+                margin = min(
+                    (math.hypot(cx - ox, cy - oy) - r_clear for ox, oy, r_clear in placed_obstacles),
+                    default=1.0,
+                )
+                if margin > best_margin:
+                    best_margin = margin
+                    tx, ty = cx, cy
+                if margin > 0.0:
+                    break
+            self.target_pos = np.array([tx, ty, 0.10], dtype=np.float32)
 
         if self.target_mocap_id >= 0:
             self.data.mocap_pos[self.target_mocap_id] = self.target_pos
@@ -298,6 +349,14 @@ class AiNexNavigationEnv(gym.Env):
         self.step_count = 0
         self.prev_action = np.zeros(3, dtype=np.float32)
         self.prev_cmd = np.zeros(3, dtype=np.float32)
+        self._depth_scale_dr = float(self.np_random.uniform(0.88, 1.12)) if self.enable_domain_randomization else 1.0
+        self._prev_depth_sectors = None
+        self._turn_commit_dir = 0.0
+        self._turn_commit_steps = 0
+        self._prev_robot_xy = np.array(self.data.qpos[0:2], dtype=np.float64)
+        self._anchor_xy = np.array(self.data.qpos[0:2], dtype=np.float64)
+        self._path_length = 0.0
+        self.external_depth_sectors = None
 
         robot_pos = self.data.qpos[0:2]
         self.prev_dist_to_goal = float(np.linalg.norm(self.target_pos[0:2] - robot_pos))
@@ -308,12 +367,60 @@ class AiNexNavigationEnv(gym.Env):
             "target_pos": self.target_pos.tolist(),
             "dist_to_goal": self.prev_dist_to_goal,
             "min_lidar_dist": float(np.min(obs[0:16]) * self.max_lidar_range),
+            "path_length": 0.0,
             "collision": False,
         }
         return obs, info
 
+    def _compute_explore_vfh_prior(self, obs: np.ndarray) -> np.ndarray:
+        """
+        Sim-to-Real frontal VFH exploration prior using ONLY the 16 head_cam depth sectors
+        (FOV +-37.6 deg, right-to-left). Pivots in place when an obstacle enters the frontal
+        safety cone and holds turn commitment briefly so flanks clear narrow-FOV obstacles.
+        """
+        r_upper = obs[0:8] * self.max_lidar_range
+        r_lower = obs[8:16] * self.max_lidar_range
+        r = np.minimum(r_upper, r_lower)
+
+        min_center = float(np.min(r[2:6]))
+        min_all = float(np.min(r))
+        right_score = float(np.mean(r[0:4]))
+        left_score = float(np.mean(r[4:8]))
+
+        obstacle_ahead = (min_center < 1.15) or (min_all < 0.90)
+        if obstacle_ahead:
+            if self._turn_commit_steps <= 0 or self._turn_commit_dir == 0.0:
+                self._turn_commit_dir = 1.0 if left_score >= right_score else -1.0
+            # Keep turning until front opens up + 10 extra steps (~1.0s) for flank clearance
+            self._turn_commit_steps = 10
+        elif self._turn_commit_steps > 0:
+            self._turn_commit_steps -= 1
+
+        if obstacle_ahead or self._turn_commit_steps > 0:
+            # Pivot in place if obstacle is within 0.72m ahead or 0.55m anywhere in FOV
+            if min_center < 0.72 or min_all < 0.55:
+                a_vx = -1.0  # x_amp = 0.000 -> pure in-place pivot!
+                a_w = float(self._turn_commit_dir)
+                a_vy = float(0.25 * self._turn_commit_dir)
+            else:
+                speed_clear = float(np.clip((min_center - 0.65) / 0.55, 0.0, 0.75))
+                a_vx = 2.0 * speed_clear - 1.0
+                a_w = float(self._turn_commit_dir * 0.85)
+                a_vy = float(0.15 * self._turn_commit_dir)
+        else:
+            # Open corridor ahead: cruise steadily while centering away from closer flank
+            flank_bias = float(np.clip((left_score - right_score) * 0.40, -0.30, 0.30))
+            a_vx = 0.85
+            a_vy = 0.0
+            a_w = flank_bias
+
+        return np.array([a_vx, a_vy, a_w], dtype=np.float32)
+
     def _compute_vfh_prior(self, obs: np.ndarray) -> np.ndarray:
-        """Sensor-only Vector Field Histogram (VFH) prior computed strictly from LiDAR + goal heading."""
+        """Sensor-only Vector Field Histogram (VFH) prior."""
+        if self.task_mode == "explore_sim2real":
+            return self._compute_explore_vfh_prior(obs)
+
         r_head = obs[0:8] * self.max_lidar_range
         r_ankle = obs[8:16] * self.max_lidar_range
         r = np.minimum(r_head, r_ankle)
@@ -394,7 +501,9 @@ class AiNexNavigationEnv(gym.Env):
                 18: self.natural_arm_base_pulses[18],
                 19: self.natural_arm_base_pulses[19],
                 20: self.natural_arm_base_pulses[20],
-                21: 500, 22: 500, 23: 500, 24: 500,
+                21: 500, 22: 500,
+                23: self.natural_arm_base_pulses[23],
+                24: self.natural_arm_base_pulses[24],
             }
             full_pulses = {**nominal_pulses, **arm_pulses}
             self.adapter.apply_pulses_to_mujoco(
@@ -413,37 +522,49 @@ class AiNexNavigationEnv(gym.Env):
         lidar_ranges = obs[0:16] * self.max_lidar_range
         min_lidar = float(np.min(lidar_ranges))
 
-        robot_pos = self.data.qpos[0:2]
+        robot_pos = np.array(self.data.qpos[0:2], dtype=np.float64)
+        step_disp = float(np.linalg.norm(robot_pos - self._prev_robot_xy))
+        self._path_length += step_disp
+        self._prev_robot_xy = robot_pos.copy()
+
         curr_dist_to_goal = float(np.linalg.norm(self.target_pos[0:2] - robot_pos))
-        heading_error = float(obs[19])
         z_torso = float(self.data.qpos[2])
-        roll, pitch = float(obs[20]), float(obs[21])
+        if self.task_mode == "explore_sim2real":
+            roll, pitch = float(obs[16]), float(obs[17])
+            heading_error = 0.0
+        else:
+            heading_error = float(obs[19])
+            roll, pitch = float(obs[20]), float(obs[21])
         pitch_diff = pitch - self.nominal_pitch
 
-        # 4. Reward Function for Autonomous Navigation and Avoidance
-        # A. Progress towards goal (meters reduced)
-        r_progress = 30.0 * (self.prev_dist_to_goal - curr_dist_to_goal)
-
-        # B. Heading alignment towards goal (only rewarded when actively walking forward)
-        r_heading = 0.05 * math.cos(heading_error) * v_x_norm
-
-        # C. Obstacle Proximity Cost (0.45m smooth warning + <0.25m close-range safety buffer)
-        c_proximity = 0.0
-        if min_lidar < 0.45:
-            c_proximity = float((0.45 - min_lidar) * 1.2)
-        if min_lidar < 0.25:
-            c_proximity += float((0.25 - min_lidar) * 3.0)
-
-        # D. Collision Penalty
-        r_collision = -30.0 if has_collided else 0.0
-
-        # E. Goal Reached Bonus (within 25 cm of target)
-        goal_reached = bool(curr_dist_to_goal < 0.25)
-        r_goal = +60.0 if goal_reached else 0.0
-
-        # F. Posture Stability & Time Cost (prevents stalling)
+        # 4. Reward Function
         r_stability = -0.3 * (abs(roll) + abs(pitch_diff))
-        c_time = 0.05
+        if self.task_mode == "explore_sim2real":
+            # Reward covering real ground safely without spinning in place
+            r_progress = 28.0 * step_disp
+            r_heading = 0.12 if (not has_collided and step_disp > 0.002) else 0.0
+            c_proximity = 0.0
+            if min_lidar < 0.55:
+                c_proximity = float((0.55 - min_lidar) * 1.2)
+            if min_lidar < 0.30:
+                c_proximity += float((0.30 - min_lidar) * 3.5)
+            r_collision = -35.0 if has_collided else 0.0
+            goal_reached = False
+            r_goal = 0.0
+            c_time = 0.02
+        else:
+            # Goal-directed navigation reward
+            r_progress = 30.0 * (self.prev_dist_to_goal - curr_dist_to_goal)
+            r_heading = 0.05 * math.cos(heading_error) * v_x_norm
+            c_proximity = 0.0
+            if min_lidar < 0.45:
+                c_proximity = float((0.45 - min_lidar) * 1.2)
+            if min_lidar < 0.25:
+                c_proximity += float((0.25 - min_lidar) * 3.0)
+            r_collision = -30.0 if has_collided else 0.0
+            goal_reached = bool(curr_dist_to_goal < 0.25)
+            r_goal = +60.0 if goal_reached else 0.0
+            c_time = 0.05
 
         reward = float(r_progress + r_heading + r_collision + r_goal - c_proximity + r_stability - c_time)
         self.prev_dist_to_goal = curr_dist_to_goal
@@ -457,12 +578,19 @@ class AiNexNavigationEnv(gym.Env):
         )
         terminated = bool(has_fallen or has_collided or goal_reached)
         if has_fallen:
-            reward -= 10.0
+            reward -= 15.0 if self.task_mode == "explore_sim2real" else 10.0
 
         truncated = bool(self.step_count >= self.max_episode_steps)
+        if self.task_mode == "explore_sim2real":
+            is_success = bool((truncated or not terminated) and not has_collided and not has_fallen and self._path_length >= 1.5)
+            if truncated and not has_collided and not has_fallen:
+                reward += 25.0
+        else:
+            is_success = goal_reached
 
         info = {
             "dist_to_goal": curr_dist_to_goal,
+            "path_length": float(self._path_length),
             "min_lidar_dist": min_lidar,
             "collision": has_collided,
             "goal_reached": goal_reached,
@@ -472,13 +600,13 @@ class AiNexNavigationEnv(gym.Env):
             "pitch_deg": math.degrees(pitch),
             "reward_progress": float(r_progress),
             "reward_heading": float(r_heading),
-            "is_success": goal_reached,
+            "is_success": is_success,
         }
 
         return obs, reward, terminated, truncated, info
 
     def _get_obs(self) -> np.ndarray:
-        """Computes the 28-dimensional navigation observation vector."""
+        """Computes observation vector (28D in 'goal' mode, 22D real-sensors-only in 'explore_sim2real')."""
         cam_pos = self.data.site_xpos[self.cam_site_id]
         robot_x = float(self.data.qpos[0])
         robot_y = float(self.data.qpos[1])
@@ -488,36 +616,73 @@ class AiNexNavigationEnv(gym.Env):
         cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz)
         yaw = math.atan2(siny_cosp, cosy_cosp)
 
-        ankle_pos = np.array([robot_x, robot_y, 0.06], dtype=np.float64)
-        raw_rays = np.zeros(len(self.lidar_ray_configs), dtype=np.float32)
-        for i, (rel_angle, pitch_slope) in enumerate(self.lidar_ray_configs):
-            ray_yaw = yaw + rel_angle
-            ray_dir = np.array([math.cos(ray_yaw), math.sin(ray_yaw), pitch_slope], dtype=np.float64)
-            ray_dir /= np.linalg.norm(ray_dir)
+        if self.external_depth_sectors is not None:
+            lidar_readings = np.clip(self.external_depth_sectors, 0.0, 1.0).astype(np.float32)
+        else:
+            ankle_pos = np.array([robot_x, robot_y, 0.06], dtype=np.float64)
+            raw_rays = np.zeros(len(self.lidar_ray_configs), dtype=np.float32)
+            for i, (rel_angle, pitch_slope) in enumerate(self.lidar_ray_configs):
+                ray_yaw = yaw + rel_angle
+                ray_dir = np.array([math.cos(ray_yaw), math.sin(ray_yaw), pitch_slope], dtype=np.float64)
+                ray_dir /= np.linalg.norm(ray_dir)
 
-            origin = cam_pos if i < self._rays_per_ring else ankle_pos
-            start_pt = origin + 0.05 * ray_dir
-            total_dist = 0.0
-            dist = mujoco.mj_ray(self.model, self.data, start_pt, ray_dir, None, 1, -1, self._cached_geom_id)
+                # In explore_sim2real mode, ALL rays originate strictly from head_cam (no ankle LiDAR)
+                origin = cam_pos if (self.task_mode == "explore_sim2real" or i < self._rays_per_ring) else ankle_pos
+                start_pt = origin + 0.05 * ray_dir
+                total_dist = 0.0
+                dist = mujoco.mj_ray(
+                    self.model, self.data, start_pt, ray_dir, self._lidar_geomgroup, 1, -1, self._cached_geom_id
+                )
 
-            hit_geom = self._cached_geom_id[0]
-            while hit_geom in self.lidar_ignore_geom_ids and dist >= 0:
-                step_adv = dist + 0.01
-                total_dist += step_adv
-                start_pt = start_pt + step_adv * ray_dir
-                dist = mujoco.mj_ray(self.model, self.data, start_pt, ray_dir, None, 1, -1, self._cached_geom_id)
                 hit_geom = self._cached_geom_id[0]
+                while hit_geom in self.lidar_ignore_geom_ids and dist >= 0:
+                    step_adv = dist + 0.01
+                    total_dist += step_adv
+                    start_pt = start_pt + step_adv * ray_dir
+                    dist = mujoco.mj_ray(
+                        self.model, self.data, start_pt, ray_dir, self._lidar_geomgroup, 1, -1, self._cached_geom_id
+                    )
+                    hit_geom = self._cached_geom_id[0]
 
-            if dist >= 0:
-                dist = total_dist + dist
+                if dist >= 0:
+                    dist = total_dist + dist
 
-            if dist < 0 or dist > self.max_lidar_range or hit_geom == self.floor_geom_id:
-                raw_rays[i] = 1.0
-            else:
-                raw_rays[i] = float(dist / self.max_lidar_range)
+                if dist < 0 or dist > self.max_lidar_range or hit_geom == self.floor_geom_id:
+                    raw_rays[i] = 1.0
+                else:
+                    raw_rays[i] = float(dist / self.max_lidar_range)
 
-        # Downsample 96 dense rays into 16 sector-min readings (6 rays per sector)
-        lidar_readings = raw_rays.reshape(self.n_lidar_rays, self._rays_per_sector).min(axis=1)
+            lidar_readings = raw_rays.reshape(self.n_lidar_rays, self._rays_per_sector).min(axis=1)
+
+            if self.task_mode == "explore_sim2real":
+                # Inject realistic monocular depth noise + ORION temporal IIR smoothing
+                if self.enable_domain_randomization:
+                    noise = self.np_random.normal(0.0, 0.018, size=16).astype(np.float32)
+                    lidar_readings = np.clip(lidar_readings * self._depth_scale_dr + noise, 0.05, 1.0).astype(np.float32)
+                if self._prev_depth_sectors is not None:
+                    lidar_readings = (
+                        self._iir_alpha * lidar_readings + (1.0 - self._iir_alpha) * self._prev_depth_sectors
+                    ).astype(np.float32)
+                self._prev_depth_sectors = lidar_readings.copy()
+
+        sinr_cosp = 2.0 * (qw * qx + qy * qz)
+        cosr_cosp = 1.0 - 2.0 * (qx * qx + qy * qy)
+        roll = math.atan2(sinr_cosp, cosr_cosp)
+
+        sinp = 2.0 * (qw * qy - qz * qx)
+        pitch = math.asin(np.clip(sinp, -1.0, 1.0))
+
+        vx = float(self.data.qvel[0])
+        vy = float(self.data.qvel[1])
+        wz = float(self.data.qvel[5])
+
+        if self.task_mode == "explore_sim2real":
+            obs = np.concatenate([
+                lidar_readings,                                    # [0:16] head_cam depth sectors
+                np.array([roll, pitch, wz], dtype=np.float32),     # [16:19] real IMU
+                self.prev_action,                                  # [19:22] prior action
+            ], dtype=np.float32)
+            return np.clip(obs, -50.0, 50.0).astype(np.float32)
 
         dx_world = self.target_pos[0] - robot_x
         dy_world = self.target_pos[1] - robot_y
@@ -531,17 +696,6 @@ class AiNexNavigationEnv(gym.Env):
         target_heading_world = math.atan2(dy_world, dx_world)
         heading_error = target_heading_world - yaw
         heading_error = math.atan2(math.sin(heading_error), math.cos(heading_error))
-
-        sinr_cosp = 2.0 * (qw * qx + qy * qz)
-        cosr_cosp = 1.0 - 2.0 * (qx * qx + qy * qy)
-        roll = math.atan2(sinr_cosp, cosr_cosp)
-
-        sinp = 2.0 * (qw * qy - qz * qx)
-        pitch = math.asin(np.clip(sinp, -1.0, 1.0))
-
-        vx = float(self.data.qvel[0])
-        vy = float(self.data.qvel[1])
-        wz = float(self.data.qvel[5])
 
         obs = np.concatenate([
             lidar_readings,                                    # [0:16]

@@ -99,14 +99,15 @@ class RobotClient:
             print(f"[ADVERTENCIA] Error recentrando inclinación vertical: {e_tilt}")
 
     def enviar_comando(self, direccion):
-        # Si se envía una acción motriz y la cabeza está volteada, recentrarla primero (salvo saludos o parada)
-        if not direccion.startswith("servo_") and direccion not in ("parar", "saluda", "ola"):
+        # Si se envía una acción motriz y la cabeza está volteada, recentrarla primero (salvo saludos, parada o control continuo vel)
+        if not direccion.startswith(("servo_", "vel ")) and direccion not in ("parar", "saluda", "ola"):
             if self.cabeza_pan != "centro" or self.cabeza_tilt != "frente":
                 self.centrar_cabeza()
 
         comando = f"{direccion}\n"
         if self._enviar_con_reintento(comando):
-            print(f'[INFO] ➡️ Comando enviado al robot: {direccion}')
+            if not direccion.startswith("vel "):
+                print(f'[INFO] ➡️ Comando enviado al robot: {direccion}')
 
     def mover_camara(self, posicion):
         comando = f"servo_{posicion}\n"

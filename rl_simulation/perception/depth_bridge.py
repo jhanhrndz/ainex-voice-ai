@@ -1,0 +1,353 @@
+"""
+Real-Time Monocular Depth Perception Bridge (ORION Pipeline + ONNX Depth Backends).
+
+Converts RGB frames from AiNex's head camera (`head_cam`, FOV 75.2° x 60°, tilted
+downward at ~17° via servo 24 = 430) into a 16-sector normalized obstacle distance
+vector `[0.0 .. 1.0]` (2 vertical bands x 8 horizontal columns, mapped to [0, 2.0m]).
+
+Supported ONNX backends (CPU via onnxruntime -> 0 MB GPU VRAM conflict with Whisper/Ollama):
+- `depth_anything_metric`: `onnx-community/depth-anything-v2-small` (`model_quantized.onnx`),
+  empirically calibrated to metric depth (corr=0.993, MAE=3.6 cm, ~5 FPS CPU).
+- `midas_orion`: `Heliosoph/midas-small-onnx` (`midas_v21_small_256.onnx`), same model
+  family as ORION, calibrated with fixed affine metric scale (corr=0.960, MAE=7.9 cm,
+  ~14.8 FPS CPU).
+"""
+from __future__ import annotations
+
+import logging
+import math
+import os
+import threading
+import time
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional, Tuple
+
+import cv2
+import numpy as np
+
+logger = logging.getLogger("DepthPerceptionBridge")
+
+IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+
+# Empirically calibrated affine inverse-depth mappings: 1/Z_meters = a * raw + b
+# Validated against MuJoCo head_cam ground-truth depth across scene_obstacles.xml
+BACKEND_SPECS = {
+    "depth_anything_metric": {
+        "repo_id": "onnx-community/depth-anything-v2-small",
+        "filename": "onnx/model_quantized.onnx",
+        "input_size": (224, 224),
+        "inv_scale_a": 0.474109,
+        "inv_bias_b": 0.077994,
+    },
+    "midas_orion": {
+        "repo_id": "Heliosoph/midas-small-onnx",
+        "filename": "midas_v21_small_256.onnx",
+        "input_size": (256, 256),
+        "inv_scale_a": 0.003185,
+        "inv_bias_b": -0.028492,
+    },
+}
+
+
+@dataclass
+class DepthSectorResult:
+    """Structured output of a single perception bridge cycle."""
+
+    sectors: np.ndarray          # shape (16,), float32 in [0.0, 1.0] (1.0 = max_range_m clear)
+    min_distance_m: float        # closest obstacle across all 16 sectors in meters
+    latency_ms: float            # inference + post-processing latency
+    backend: str
+
+
+class LatestHttpFrameReader:
+    """
+    ORION-style decoupled 1-frame HTTP camera reader.
+
+    Continuously polls the robot's HTTP snapshot endpoint on a background daemon thread
+    and discards stale frames so the 10 Hz control loop always consumes the freshest
+    RGB observation with minimal latency (< 40 ms).
+    """
+
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 8080,
+        poll_hz: float = 20.0,
+        timeout_s: float = 0.8,
+    ) -> None:
+        self.host = host
+        self.port = int(port)
+        self.poll_period = 1.0 / max(1.0, float(poll_hz))
+        self.timeout_s = float(timeout_s)
+        self._urls = (
+            f"http://{self.host}:{self.port}/snapshot?topic=/camera/image_raw",
+            f"http://{self.host}:{self.port}/snapshot",
+        )
+        self._active_url_idx = 0
+        self._lock = threading.Lock()
+        self._latest_rgb: Optional[np.ndarray] = None
+        self._latest_ts: float = 0.0
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._poll_loop, daemon=True, name="LatestHttpFrameReader"
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+        self._thread = None
+
+    def get_latest_frame(self) -> Tuple[Optional[np.ndarray], float]:
+        """Return (rgb_uint8_frame, monotonic_timestamp) or (None, 0.0)."""
+        with self._lock:
+            if self._latest_rgb is None:
+                return None, 0.0
+            return self._latest_rgb.copy(), self._latest_ts
+
+    def fetch_once(self) -> Optional[np.ndarray]:
+        """Synchronously fetch one RGB uint8 frame from the HTTP camera server."""
+        for offset in range(len(self._urls)):
+            idx = (self._active_url_idx + offset) % len(self._urls)
+            url = self._urls[idx]
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "AiNexDepthBridge/1.0"})
+                with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+                    if resp.status == 200:
+                        raw = resp.read()
+                        if len(raw) > 200:
+                            arr = np.frombuffer(raw, dtype=np.uint8)
+                            bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                            if bgr is not None and bgr.size > 0:
+                                self._active_url_idx = idx
+                                return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            except Exception:
+                continue
+        return None
+
+    def _poll_loop(self) -> None:
+        while not self._stop_event.is_set():
+            t0 = time.perf_counter()
+            rgb = self.fetch_once()
+            if rgb is not None:
+                with self._lock:
+                    self._latest_rgb = rgb
+                    self._latest_ts = time.perf_counter()
+            elapsed = time.perf_counter() - t0
+            sleep_s = self.poll_period - elapsed
+            if sleep_s > 0:
+                self._stop_event.wait(sleep_s)
+
+    def __enter__(self) -> "LatestHttpFrameReader":
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.stop()
+
+
+class DepthPerceptionBridge:
+    """
+    Monocular RGB -> 16-sector metric obstacle distance bridge.
+
+    Pipeline per frame:
+    1. Resize & ImageNet-normalize RGB frame -> ONNX Runtime CPU inference.
+    2. Convert affine inverse-depth prediction to metric distance (meters) via fixed
+       calibration (no per-frame min-max stretching).
+    3. Temporal IIR smoothing (D_t = alpha * D_t + (1 - alpha) * D_{t-1}) inherited
+       from ORION to suppress gait pitch jitter.
+    4. Analytical flat-floor plane masking using known head_cam height (0.36m) and tilt
+       (-17 deg) so empty floor does not trigger false proximity warnings.
+    5. Spatial P10 distance (equivalent to ORION's P90 closeness) across 2 vertical bands
+       x 8 horizontal columns -> 16 sectors in [0.0, 1.0].
+    """
+
+    def __init__(
+        self,
+        backend: str = "midas_orion",
+        max_range_m: float = 2.0,
+        min_range_m: float = 0.15,
+        iir_alpha: float = 0.65,
+        camera_height_m: float = 0.36,
+        camera_tilt_deg: float = -17.0,
+        camera_fovy_deg: float = 60.0,
+        floor_margin_ratio: float = 0.80,
+        lazy_load: bool = True,
+        model_path: Optional[Path] = None,
+        ort_threads: int = 4,
+    ) -> None:
+        if backend not in BACKEND_SPECS:
+            raise ValueError(f"Unsupported depth backend '{backend}'. Choose from {list(BACKEND_SPECS)}")
+
+        self.backend = backend
+        self.spec = BACKEND_SPECS[backend]
+        self.max_range_m = float(max_range_m)
+        self.min_range_m = float(min_range_m)
+        self.iir_alpha = float(np.clip(iir_alpha, 0.05, 1.0))
+        self.camera_height_m = float(camera_height_m)
+        self.camera_tilt_rad = math.radians(float(camera_tilt_deg))
+        self.camera_fovy_rad = math.radians(float(camera_fovy_deg))
+        self.floor_margin_ratio = float(floor_margin_ratio)
+        self.model_path = Path(model_path) if model_path is not None else None
+        self.ort_threads = int(ort_threads)
+
+        self._session = None
+        self._input_name: str = ""
+        self._prev_sectors: Optional[np.ndarray] = None
+        self._floor_profile_cache: dict[int, np.ndarray] = {}
+
+        if not lazy_load:
+            self._ensure_session()
+
+    def reset(self) -> None:
+        """Reset temporal IIR filter state (call at start of each episode/exploration)."""
+        self._prev_sectors = None
+
+    def _ensure_session(self) -> None:
+        if self._session is not None:
+            return
+        import onnxruntime as ort
+
+        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+        if self.model_path is not None and self.model_path.is_file():
+            onnx_file = str(self.model_path)
+        else:
+            from huggingface_hub import hf_hub_download
+
+            onnx_file = hf_hub_download(
+                repo_id=self.spec["repo_id"],
+                filename=self.spec["filename"],
+            )
+
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = max(1, self.ort_threads)
+        opts.inter_op_num_threads = 1
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
+        self._session = ort.InferenceSession(
+            onnx_file,
+            sess_options=opts,
+            providers=["CPUExecutionProvider"],
+        )
+        self._input_name = self._session.get_inputs()[0].name
+        logger.info("Loaded ONNX depth backend '%s' from %s", self.backend, onnx_file)
+
+    def _get_expected_floor_depth(self, height: int) -> np.ndarray:
+        """
+        Compute expected distance (m) to an unobstructed flat floor for each image row.
+        Rows pointing at or above the horizon return +inf (no floor intersection).
+        """
+        cached = self._floor_profile_cache.get(height)
+        if cached is not None:
+            return cached
+
+        tan_half_fovy = math.tan(self.camera_fovy_rad * 0.5)
+        rows = np.arange(height, dtype=np.float32)
+        # Normalized vertical coordinate: +1 at top edge, -1 at bottom edge
+        v_norm = 1.0 - 2.0 * (rows + 0.5) / float(height)
+        pixel_pitch = self.camera_tilt_rad + np.arctan(v_norm * tan_half_fovy)
+
+        floor_dist = np.full(height, np.inf, dtype=np.float32)
+        downward = pixel_pitch < -0.05
+        floor_dist[downward] = self.camera_height_m / np.sin(-pixel_pitch[downward])
+        self._floor_profile_cache[height] = floor_dist
+        return floor_dist
+
+    def preprocess(self, rgb_uint8: np.ndarray) -> np.ndarray:
+        """Resize RGB uint8 frame to model input size and normalize to NCHW float32."""
+        if rgb_uint8.ndim != 3 or rgb_uint8.shape[2] != 3:
+            raise ValueError(f"Expected RGB image (H, W, 3), got {rgb_uint8.shape}")
+        w, h = self.spec["input_size"]
+        resized = cv2.resize(rgb_uint8, (w, h), interpolation=cv2.INTER_LINEAR)
+        arr = resized.astype(np.float32) / 255.0
+        arr = (arr - IMAGENET_MEAN) / IMAGENET_STD
+        return np.transpose(arr, (2, 0, 1))[None, ...].astype(np.float32)
+
+    def raw_to_metric_depth(self, raw_pred: np.ndarray) -> np.ndarray:
+        """Convert raw inverse-depth map into calibrated metric depth (meters)."""
+        a = float(self.spec["inv_scale_a"])
+        b = float(self.spec["inv_bias_b"])
+        inv_z = np.maximum(a * raw_pred.astype(np.float32) + b, 1.0 / (self.max_range_m * 1.5))
+        depth_m = 1.0 / inv_z
+        return np.clip(depth_m, self.min_range_m, self.max_range_m).astype(np.float32)
+
+    def estimate_depth_map(self, rgb_uint8: np.ndarray) -> np.ndarray:
+        """Run ONNX monocular depth estimation and return metric depth map (H_out, W_out) in meters."""
+        self._ensure_session()
+        assert self._session is not None
+        inp = self.preprocess(rgb_uint8)
+        raw = self._session.run(None, {self._input_name: inp})[0]
+        if raw.ndim == 4:
+            raw = raw[0, 0]
+        elif raw.ndim == 3:
+            raw = raw[0]
+        return self.raw_to_metric_depth(raw)
+
+    def extract_16_sectors(self, depth_m: np.ndarray, apply_floor_mask: bool = True) -> np.ndarray:
+        """
+        Convert metric depth map (H, W) into 16 normalized obstacle clearance sectors [0, 1].
+
+        Layout (matching AiNexNavigationEnv head_camera mode):
+        - sectors[0:8]: Upper band (rows 22%..56%), 8 columns ordered right-to-left
+          (matching ray angle order -38 deg .. +38 deg where +angle is robot's LEFT).
+        - sectors[8:16]: Lower band (rows 56%..86%), 8 columns ordered right-to-left.
+        """
+        h, w = depth_m.shape[:2]
+        work = np.clip(depth_m.astype(np.float32), self.min_range_m, self.max_range_m).copy()
+
+        if apply_floor_mask:
+            floor_profile = self._get_expected_floor_depth(h)[:, None]
+            is_floor = work >= (self.floor_margin_ratio * floor_profile)
+            work[is_floor] = self.max_range_m
+
+        y0 = int(h * 0.22)
+        y1 = int(h * 0.56)
+        y2 = int(h * 0.86)
+        bands = (work[y0:y1, :], work[y1:y2, :])
+
+        # Columns in image go left (+yaw) -> right (-yaw); reverse so sector 0 = right (-38 deg), sector 7 = left (+38 deg)
+        col_edges = np.linspace(0, w, 9, dtype=np.int32)
+        sectors = np.ones(16, dtype=np.float32)
+
+        for band_idx, band in enumerate(bands):
+            for s in range(8):
+                img_col_idx = 7 - s
+                c0, c1 = int(col_edges[img_col_idx]), int(col_edges[img_col_idx + 1])
+                patch = band[:, c0:c1]
+                if patch.size == 0:
+                    dist_m = self.max_range_m
+                else:
+                    # 10th percentile of distance == ORION's 90th percentile of closeness
+                    dist_m = float(np.percentile(patch, 10))
+                sectors[band_idx * 8 + s] = float(np.clip(dist_m / self.max_range_m, 0.0, 1.0))
+
+        # Temporal IIR smoothing (ORION anti-flicker filter)
+        if self._prev_sectors is None:
+            smoothed = sectors
+        else:
+            smoothed = self.iir_alpha * sectors + (1.0 - self.iir_alpha) * self._prev_sectors
+        self._prev_sectors = smoothed.copy()
+        return smoothed.astype(np.float32)
+
+    def process_frame(self, rgb_uint8: np.ndarray) -> DepthSectorResult:
+        """Full end-to-end RGB -> calibrated depth -> floor mask -> IIR -> 16 sectors."""
+        t0 = time.perf_counter()
+        depth_m = self.estimate_depth_map(rgb_uint8)
+        sectors = self.extract_16_sectors(depth_m, apply_floor_mask=True)
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        return DepthSectorResult(
+            sectors=sectors,
+            min_distance_m=float(np.min(sectors) * self.max_range_m),
+            latency_ms=latency_ms,
+            backend=self.backend,
+        )

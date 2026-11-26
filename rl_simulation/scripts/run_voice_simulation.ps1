@@ -41,6 +41,10 @@ param(
     [switch]$ServerOnly,
     [int]$Port = 9000,
     [int]$CameraPort = 8080,
+    [switch]$UseRL,
+    [switch]$Obstacles,
+    [ValidateSet("raycast", "midas_orion", "depth_anything_metric")]
+    [string]$DepthBackend = "midas_orion",
     [switch]$DryRun
 )
 
@@ -101,6 +105,18 @@ if (-not $NoCamera) {
     Write-Host "[SETUP] Synthetic Camera: Enabled on port $CameraPort" -ForegroundColor Gray
 } else {
     Write-Host "[SETUP] Synthetic Camera: Disabled (-NoCamera)" -ForegroundColor Gray
+}
+
+if ($Obstacles) {
+    $ObstacleScene = Join-Path $ProjectRoot "rl_simulation\assets\scene_obstacles.xml"
+    $ServerArgs += @("--scene", "`"$ObstacleScene`"")
+    Write-Host "[SETUP] Scene: Obstacles Arena (scene_obstacles.xml)" -ForegroundColor Cyan
+}
+
+if ($UseRL) {
+    $ServerArgs += @("--use-rl", "--depth-backend", "$DepthBackend")
+    $env:DEPTH_BACKEND = "$DepthBackend"
+    Write-Host "[SETUP] RL Policies: ENABLED (Tasks 1, 2, 3 | DepthBackend=$DepthBackend)" -ForegroundColor Green
 }
 
 # Dry-run validation check

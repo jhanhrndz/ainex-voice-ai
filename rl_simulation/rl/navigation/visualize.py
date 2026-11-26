@@ -26,23 +26,20 @@ from rl_simulation.rl.navigation.evaluate import (
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Visualize AiNex Hierarchical Navigation Policy in 3D")
-    parser.add_argument(
-        "--model",
-        type=str,
-        default=str(RL_DIR / "logs" / "checkpoints" / "navigation" / "ainex_navigation_policy.zip"),
-    )
-    parser.add_argument(
-        "--norm",
-        type=str,
-        default=str(RL_DIR / "logs" / "checkpoints" / "navigation" / "ainex_navigation_norm.pkl"),
-    )
+    parser.add_argument("--mode", type=str, default="goal", choices=["goal", "explore_sim2real"])
+    parser.add_argument("--model", type=str, default=None)
+    parser.add_argument("--norm", type=str, default=None)
     parser.add_argument("--episodes", type=int, default=3)
     parser.add_argument("--no-dr", action="store_true")
     args = parser.parse_args()
 
+    stem = "ainex_explore_sim2real" if args.mode == "explore_sim2real" else "ainex_navigation"
+    model_path = args.model or str(RL_DIR / "logs" / "checkpoints" / "navigation" / f"{stem}_policy.zip")
+    norm_path = args.norm or str(RL_DIR / "logs" / "checkpoints" / "navigation" / f"{stem}_norm.pkl")
+
     enable_dr = not args.no_dr
-    model, vec_norm = load_navigation_policy(args.model, args.norm, enable_dr=enable_dr)
-    raw_env = AiNexNavigationEnv(enable_domain_randomization=enable_dr)
+    model, vec_norm = load_navigation_policy(model_path, norm_path, enable_dr=enable_dr, task_mode=args.mode)
+    raw_env = AiNexNavigationEnv(enable_domain_randomization=enable_dr, task_mode=args.mode)
 
     with mujoco.viewer.launch_passive(raw_env.model, raw_env.data) as viewer:
         viewer.cam.lookat[:] = [1.0, 0.0, 0.15]
