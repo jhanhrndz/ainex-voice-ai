@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 from gymnasium.utils.env_checker import check_env
 
-from rl_simulation.rl.ainex_navigation_env import AiNexNavigationEnv
+from rl_simulation.rl.navigation.env import AiNexNavigationEnv
 
 
 @pytest.fixture
@@ -64,8 +64,8 @@ def test_goal_tracking_features(nav_env: AiNexNavigationEnv):
     dist_goal = float(obs[18])
     heading_err = float(obs[19])
 
-    # Goal is placed between 1.8m and 2.4m away
-    assert 1.70 <= dist_goal <= 2.50
+    # Goal is placed between 0.8m and 2.0m away
+    assert 0.75 <= dist_goal <= 2.10
     assert abs(math.hypot(dx_local, dy_local) - dist_goal) < 1e-3
     assert -math.pi <= heading_err <= math.pi
 
@@ -103,3 +103,83 @@ def test_step_execution_and_collision_penalty(nav_env: AiNexNavigationEnv):
     assert "collision" in info
     assert "dist_to_goal" in info
     assert "is_success" in info
+
+
+def test_gait_manager_integration(nav_env: AiNexNavigationEnv):
+    """Verify low-level SimulatedGaitManager keeps robot upright during forward walking."""
+    nav_env.reset(seed=101)
+    action = np.array([1.0, 0.0, 0.0], dtype=np.float32)  # Full forward, straight
+    for _ in range(15):  # 1.5 seconds
+        obs, reward, terminated, truncated, info = nav_env.step(action)
+        if terminated:
+            break
+    assert not info["has_fallen"], f"Robot fell during gait walking (Z={info['torso_height']:.3f}m)"
+    assert info["torso_height"] > 0.175
+
+
+def test_domain_randomization():
+    """Verify mass, CoM, and friction vary across resets when DR is enabled."""
+    env = AiNexNavigationEnv(enable_domain_randomization=True)
+    masses = []
+    coms = []
+    frictions = []
+    for seed in range(5):
+        env.reset(seed=300 + seed)
+        masses.append(float(env.model.body_mass[env.base_link_id]))
+        coms.append(env.model.body_ipos[env.base_link_id].copy())
+        frictions.append(float(env.model.geom_friction[env.floor_geom_id, 0]))
+    env.close()
+
+    assert len(set(masses)) > 1
+    assert not np.allclose(coms[0], coms[1])
+    assert len(set(frictions)) > 1
+
+
+def test_turning_command():
+    """Verify positive yaw command turns the robot left (positive yaw change) in direct command mode."""
+    env = AiNexNavigationEnv(use_residual_prior=False)
+    env.reset(seed=404)
+    action_left = np.array([0.5, 0.0, 1.0], dtype=np.float32)
+    for _ in range(10):
+        obs, _, terminated, _, _ = env.step(action_left)
+        if terminated:
+            break
+    qw, qx, qy, qz = env.data.qpos[3:7]
+    yaw = math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
+    env.close()
+    assert yaw > 0.02, f"Expected positive yaw turn left, got {math.degrees(yaw):.2f} deg"
+
+
+def test_residual_vfh_prior_avoids_obstacle(nav_env: AiNexNavigationEnv):
+    """Verify sensor-only VFH prior steers away from an obstacle directly ahead."""
+    import mujoco
+
+    nav_env.reset(seed=88)
+    for mocap_id in nav_env.obstacle_mocap_ids.values():
+        nav_env.data.mocap_pos[mocap_id] = [5.0, 5.0, 0.0]
+    # Place box slightly right of center ahead and target straight ahead
+    nav_env.data.mocap_pos[nav_env.obstacle_mocap_ids["obs_box"]] = [0.45, -0.05, 0.07]
+    nav_env.data.mocap_pos[nav_env.target_mocap_id] = [1.80, 0.0, 0.10]
+    nav_env.target_pos = np.array([1.80, 0.0, 0.10], dtype=np.float32)
+    mujoco.mj_forward(nav_env.model, nav_env.data)
+
+    obs = nav_env._get_obs()
+    prior_cmd = nav_env._compute_vfh_prior(obs)
+    assert prior_cmd.shape == (3,)
+    assert abs(float(prior_cmd[2])) > 0.2, f"VFH prior should steer away from frontal box, got {prior_cmd}"
+
+
+def test_lidar_ignores_nav_target_marker(nav_env: AiNexNavigationEnv):
+    """Verify visual nav_target sphere does not trigger false LiDAR obstacle detections."""
+    import mujoco
+
+    nav_env.reset(seed=77)
+    # Move all physical obstacles far away, place visual goal sphere directly ahead at 0.30m
+    for mocap_id in nav_env.obstacle_mocap_ids.values():
+        nav_env.data.mocap_pos[mocap_id] = [5.0, 5.0, 0.0]
+    nav_env.data.mocap_pos[nav_env.target_mocap_id] = [0.30, 0.0, 0.10]
+    mujoco.mj_forward(nav_env.model, nav_env.data)
+
+    obs = nav_env._get_obs()
+    min_lidar_dist = float(np.min(obs[0:16]) * nav_env.max_lidar_range)
+    assert min_lidar_dist > 1.5, f"LiDAR falsely detected nav_target marker at {min_lidar_dist:.2f}m"
