@@ -430,10 +430,10 @@ class InteractiveVoiceSimulationServer:
                     logger.warning("Malformed vel command: '%s'", raw_cmd)
                     return False
                 v_x_norm = (a_vx + 1.0) * 0.5
-                x_amp = 0.028 * v_x_norm
-                y_amp = a_vy * 0.008
-                rot_deg = -a_w * 25.0
-                step_vel = 2.8 + 0.7 * v_x_norm
+                x_amp = 0.024 * v_x_norm
+                y_amp = a_vy * 0.005
+                rot_deg = -a_w * 16.0
+                step_vel = 2.8 + 0.4 * v_x_norm
                 self._active_schedule = None
                 self._rl_use_loco_for_walk = False
                 self._active_profile = "nelson_empirical"
@@ -701,7 +701,8 @@ class InteractiveVoiceSimulationServer:
                     )
                 pulses = self._gait_manager.step(self.dt)
                 phi = self._gait_manager._phase
-                arm_swing = 45.0 * math.sin(phi)
+                arm_scale = min(1.2, max(0.0, abs(self._gait_manager._x_amplitude) / 0.020))
+                arm_swing = 20.0 * arm_scale * math.cos(phi)
                 for sid, val in self._rl_controller.natural_arm_pulses.items():
                     pulses[sid] = float(val)
                 pulses[13] = float(self._rl_controller.natural_arm_pulses[13] - arm_swing)

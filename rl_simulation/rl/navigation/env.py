@@ -375,8 +375,9 @@ class AiNexNavigationEnv(gym.Env):
     def _compute_explore_vfh_prior(self, obs: np.ndarray) -> np.ndarray:
         """
         Sim-to-Real frontal VFH exploration prior using ONLY the 16 head_cam depth sectors
-        (FOV +-37.6 deg, right-to-left). Pivots in place when an obstacle enters the frontal
-        safety cone and holds turn commitment briefly so flanks clear narrow-FOV obstacles.
+        (FOV +-37.6 deg, right-to-left). Maintains natural walking stride (~16-22 mm) in open
+        corridors and smooth wide curves around obstacles, reserving slow pivoting only for
+        close obstacles (< 0.48 m).
         """
         r_upper = obs[0:8] * self.max_lidar_range
         r_lower = obs[8:16] * self.max_lidar_range
@@ -387,30 +388,30 @@ class AiNexNavigationEnv(gym.Env):
         right_score = float(np.mean(r[0:4]))
         left_score = float(np.mean(r[4:8]))
 
-        obstacle_ahead = (min_center < 1.15) or (min_all < 0.90)
+        obstacle_ahead = (min_center < 0.92) or (min_all < 0.72)
         if obstacle_ahead:
             if self._turn_commit_steps <= 0 or self._turn_commit_dir == 0.0:
                 self._turn_commit_dir = 1.0 if left_score >= right_score else -1.0
-            # Keep turning until front opens up + 10 extra steps (~1.0s) for flank clearance
-            self._turn_commit_steps = 10
+            self._turn_commit_steps = 9
         elif self._turn_commit_steps > 0:
             self._turn_commit_steps -= 1
 
         if obstacle_ahead or self._turn_commit_steps > 0:
-            # Pivot in place if obstacle is within 0.72m ahead or 0.55m anywhere in FOV
-            if min_center < 0.72 or min_all < 0.55:
-                a_vx = -1.0  # x_amp = 0.000 -> pure in-place pivot!
+            if min_center < 0.54 or min_all < 0.44:
+                # Close obstacle: controlled smooth pivot to clear obstacle safely
+                a_vx = -0.92
                 a_w = float(self._turn_commit_dir)
-                a_vy = float(0.25 * self._turn_commit_dir)
+                a_vy = float(0.20 * self._turn_commit_dir)
             else:
-                speed_clear = float(np.clip((min_center - 0.65) / 0.55, 0.0, 0.75))
+                # Medium obstacle: steady natural stride (~12-20mm) curving around obstacle
+                speed_clear = float(np.clip((min_center - 0.40) / 0.52, 0.48, 0.90))
                 a_vx = 2.0 * speed_clear - 1.0
                 a_w = float(self._turn_commit_dir * 0.85)
-                a_vy = float(0.15 * self._turn_commit_dir)
+                a_vy = float(0.10 * self._turn_commit_dir)
         else:
-            # Open corridor ahead: cruise steadily while centering away from closer flank
-            flank_bias = float(np.clip((left_score - right_score) * 0.40, -0.30, 0.30))
-            a_vx = 0.85
+            # Open corridor: crisp natural stride (~22mm) with minimal gentle centering
+            flank_bias = float(np.clip((left_score - right_score) * 0.20, -0.18, 0.18))
+            a_vx = 0.88
             a_vy = 0.0
             a_w = flank_bias
 
@@ -464,20 +465,30 @@ class AiNexNavigationEnv(gym.Env):
         # Residual RL composition: analytical sensor-only VFH prior + PPO residual refinement
         if self.use_residual_prior:
             prior_cmd = self._compute_vfh_prior(self._last_obs)
-            cmd = np.clip(prior_cmd + self.residual_scale * action, -1.0, 1.0).astype(np.float32)
+            raw_cmd = np.clip(prior_cmd + self.residual_scale * action, -1.0, 1.0).astype(np.float32)
         else:
-            cmd = action
+            raw_cmd = action
+
+        # Smooth command transitions in explore_sim2real to prevent abrupt torso yaw jerks
+        if self.task_mode == "explore_sim2real" and self.step_count > 1:
+            cmd = (0.50 * raw_cmd + 0.50 * self.prev_cmd).astype(np.float32)
+        else:
+            cmd = raw_cmd
         self.prev_cmd = cmd.copy()
 
         # 1. High-Level Velocity Commands -> Low-Level Gait Manager Modulation
-        # cmd[0] in [-1, 1] -> v_x_norm in [0.0, 1.0] (0.000 to +0.028m stride; 0.0 enables in-place pivot)
-        # cmd[1] in [-1, 1] -> lateral sway/sidestep [-0.008, +0.008] m
-        # cmd[2] in [-1, 1] -> yaw turning [-25.0, +25.0] deg/step (+left, -right)
         v_x_norm = float((cmd[0] + 1.0) * 0.5)
-        x_amp = 0.028 * v_x_norm
-        y_amp = float(cmd[1]) * 0.008
-        rot_deg = -float(cmd[2]) * 25.0
-        step_vel = 2.8 + 0.7 * v_x_norm  # 2.8 to 3.5 (brisk cadence for agile pivoting)
+        if self.task_mode == "explore_sim2real":
+            # Real-robot natural envelope matching Nelson's GaitManager (x_amp ~20mm, rot <= 16 deg, vel ~3.0)
+            x_amp = 0.024 * v_x_norm
+            y_amp = float(cmd[1]) * 0.005
+            rot_deg = -float(cmd[2]) * 16.0
+            step_vel = 2.8 + 0.4 * v_x_norm  # 2.8 to 3.2
+        else:
+            x_amp = 0.028 * v_x_norm
+            y_amp = float(cmd[1]) * 0.008
+            rot_deg = -float(cmd[2]) * 25.0
+            step_vel = 2.8 + 0.7 * v_x_norm  # 2.8 to 3.5
 
         self.gait_manager.move(
             step_velocity=step_vel,
@@ -488,10 +499,12 @@ class AiNexNavigationEnv(gym.Env):
 
         # 2. Execute 5 Low-Level Locomotion Steps (50 Hz) = 1 Navigation Step (10 Hz)
         has_collided = False
+        arm_scale = min(1.2, max(0.0, x_amp / 0.020))
         for _ in range(self.n_loco_steps):
             nominal_pulses = self.gait_manager.step(self.loco_dt)
             phi = self.gait_manager._phase
-            arm_swing = 45.0 * math.sin(phi)
+            # Biomechanical anti-phase arm swing in cos(phi) (matches leg stride phase, scaled by stride)
+            arm_swing = 20.0 * arm_scale * math.cos(phi)
             arm_pulses = {
                 13: int(self.natural_arm_base_pulses[13] - arm_swing),
                 14: int(self.natural_arm_base_pulses[14] - arm_swing),
@@ -540,9 +553,10 @@ class AiNexNavigationEnv(gym.Env):
         # 4. Reward Function
         r_stability = -0.3 * (abs(roll) + abs(pitch_diff))
         if self.task_mode == "explore_sim2real":
-            # Reward covering real ground safely without spinning in place
-            r_progress = 28.0 * step_disp
+            # Reward covering real ground safely with smooth natural stride and minimal torso yaw jerk
+            r_progress = 30.0 * step_disp
             r_heading = 0.12 if (not has_collided and step_disp > 0.002) else 0.0
+            r_stability -= 0.03 * abs(float(obs[18]))  # penalize excessive torso yaw oscillation (wz)
             c_proximity = 0.0
             if min_lidar < 0.55:
                 c_proximity = float((0.55 - min_lidar) * 1.2)

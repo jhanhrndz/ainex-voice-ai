@@ -60,27 +60,27 @@ def compute_explore_vfh_prior(
     right_score = float(np.mean(r[0:4]))
     left_score = float(np.mean(r[4:8]))
 
-    obstacle_ahead = (min_center < 1.15) or (min_all < 0.90)
+    obstacle_ahead = (min_center < 0.92) or (min_all < 0.72)
     if obstacle_ahead:
         if turn_commit_steps <= 0 or turn_commit_dir == 0.0:
             turn_commit_dir = 1.0 if left_score >= right_score else -1.0
-        turn_commit_steps = 10
+        turn_commit_steps = 9
     elif turn_commit_steps > 0:
         turn_commit_steps -= 1
 
     if obstacle_ahead or turn_commit_steps > 0:
-        if min_center < 0.72 or min_all < 0.55:
-            a_vx = -1.0
+        if min_center < 0.54 or min_all < 0.44:
+            a_vx = -0.92
             a_w = float(turn_commit_dir)
-            a_vy = float(0.25 * turn_commit_dir)
+            a_vy = float(0.20 * turn_commit_dir)
         else:
-            speed_clear = float(np.clip((min_center - 0.65) / 0.55, 0.0, 0.75))
+            speed_clear = float(np.clip((min_center - 0.40) / 0.52, 0.48, 0.90))
             a_vx = 2.0 * speed_clear - 1.0
             a_w = float(turn_commit_dir * 0.85)
-            a_vy = float(0.15 * turn_commit_dir)
+            a_vy = float(0.10 * turn_commit_dir)
     else:
-        flank_bias = float(np.clip((left_score - right_score) * 0.40, -0.30, 0.30))
-        a_vx = 0.85
+        flank_bias = float(np.clip((left_score - right_score) * 0.20, -0.18, 0.18))
+        a_vx = 0.88
         a_vy = 0.0
         a_w = flank_bias
 
@@ -129,6 +129,7 @@ class ExploreSim2RealController:
         self._clip_obs: float = 10.0
 
         self._prev_action = np.zeros(3, dtype=np.float32)
+        self._prev_cmd: Optional[np.ndarray] = None
         self._turn_commit_dir = 0.0
         self._turn_commit_steps = 0
 
@@ -162,6 +163,7 @@ class ExploreSim2RealController:
 
     def reset(self) -> None:
         self._prev_action[:] = 0.0
+        self._prev_cmd = None
         self._turn_commit_dir = 0.0
         self._turn_commit_steps = 0
 
@@ -199,14 +201,19 @@ class ExploreSim2RealController:
         else:
             residual_action = np.zeros(3, dtype=np.float32)
 
-        cmd = np.clip(prior_cmd + self.residual_scale * residual_action, -1.0, 1.0).astype(np.float32)
+        raw_cmd = np.clip(prior_cmd + self.residual_scale * residual_action, -1.0, 1.0).astype(np.float32)
+        if self._prev_cmd is not None:
+            cmd = (0.50 * raw_cmd + 0.50 * self._prev_cmd).astype(np.float32)
+        else:
+            cmd = raw_cmd
+        self._prev_cmd = cmd.copy()
         self._prev_action = residual_action.copy()
 
         v_x_norm = float((cmd[0] + 1.0) * 0.5)
-        x_amp = 0.028 * v_x_norm
-        y_amp = float(cmd[1]) * 0.008
-        rot_deg = -float(cmd[2]) * 25.0
-        step_vel = 2.8 + 0.7 * v_x_norm
+        x_amp = 0.024 * v_x_norm
+        y_amp = float(cmd[1]) * 0.005
+        rot_deg = -float(cmd[2]) * 16.0
+        step_vel = 2.8 + 0.4 * v_x_norm
 
         return ExploreCommand(
             cmd=cmd,

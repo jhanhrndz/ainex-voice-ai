@@ -208,7 +208,8 @@ class RLPolicyController:
         """Compute one 50 Hz locomotion pulse dictionary with Task 1 PPO residual."""
         nominal_pulses = gait_manager.step(dt)
         phi = gait_manager._phase
-        arm_swing = 45.0 * math.sin(phi)
+        arm_scale = min(1.2, max(0.0, abs(gait_manager._x_amplitude) / 0.020))
+        arm_swing = 20.0 * arm_scale * math.cos(phi)
         pulses = {**nominal_pulses, **self.natural_arm_pulses}
         pulses[13] = float(self.natural_arm_pulses[13] - arm_swing)
         pulses[14] = float(self.natural_arm_pulses[14] - arm_swing)

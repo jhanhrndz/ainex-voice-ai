@@ -39,13 +39,15 @@ def test_standalone_explore_controller_tcp_command():
     assert cmd_clear.to_tcp_line().startswith("vel ")
     assert cmd_clear.x_amplitude > 0.015  # open corridor cruises forward
 
-    # Obstacle right in front on right side -> should pivot left (+w)
+    # Obstacle right in front on right side -> should smoothly ramp into left turn (+w -> -rot_deg)
     blocked = np.ones(16, dtype=np.float32)
     blocked[2:5] = 0.25  # 0.50m center-right
     blocked[10:13] = 0.25
     cmd_obs = ctrl.compute_command(blocked)
     assert cmd_obs.min_distance_m <= 0.55
-    assert abs(cmd_obs.rotation_deg) > 10.0
+    assert 5.0 < abs(cmd_obs.rotation_deg) <= 16.5
+    cmd_obs2 = ctrl.compute_command(blocked)
+    assert abs(cmd_obs2.rotation_deg) > 9.0
 
 
 def test_voice_server_continuous_vel_and_watchdog():
