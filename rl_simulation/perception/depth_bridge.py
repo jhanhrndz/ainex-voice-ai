@@ -33,21 +33,37 @@ logger = logging.getLogger("DepthPerceptionBridge")
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
-# Empirically calibrated affine inverse-depth mappings: 1/Z_meters = a * raw + b
-# Validated against MuJoCo head_cam ground-truth depth across scene_obstacles.xml
+# Supported ONNX depth backends (CPU via onnxruntime -> 0 MB GPU VRAM conflict with Whisper/Ollama):
+# - `depth_anything_metric`: Official `Depth-Anything-V2-Metric-Hypersim-Small` (true indoor metric depth
+#   in direct linear meters, dynamic ONNX at 280x210, ~195 ms CPU) with geometric floor-plane anchoring
+#   (compensating focal/height scale between 518x518 human cameras and Nelson's 0.34m head_cam).
+# - `depth_anything_relative`: `onnx-community/depth-anything-v2-small` (relative inverse depth with fixed
+#   affine metric calibration, INT8 quantized ONNX at 224x224, ~260 ms CPU).
+# - `midas_orion`: `Heliosoph/midas-small-onnx` (`midas_v21_small_256.onnx`), same model family as ORION,
+#   relative inverse depth with fixed affine scale (~90 ms CPU).
 BACKEND_SPECS = {
     "depth_anything_metric": {
+        "repo_id": "CodeChefJeff/depth2depth-vits-hypersim",
+        "filename": "da2_metric_hypersim_vits.onnx",
+        "input_size": (280, 210),
+        "is_direct_metric": True,
+        "metric_scale_nominal": 0.165,
+        "default_floor_margin": 0.80,
+    },
+    "depth_anything_relative": {
         "repo_id": "onnx-community/depth-anything-v2-small",
         "filename": "onnx/model_quantized.onnx",
         "input_size": (224, 224),
+        "is_direct_metric": False,
         "inv_scale_a": 0.474109,
         "inv_bias_b": 0.077994,
-        "default_floor_margin": 0.84,
+        "default_floor_margin": 0.78,
     },
     "midas_orion": {
         "repo_id": "Heliosoph/midas-small-onnx",
         "filename": "midas_v21_small_256.onnx",
         "input_size": (256, 256),
+        "is_direct_metric": False,
         "inv_scale_a": 0.003185,
         "inv_bias_b": -0.028492,
         "default_floor_margin": 0.74,
@@ -209,12 +225,14 @@ class DepthPerceptionBridge:
         self.model_path = Path(model_path) if model_path is not None else None
         self.ort_threads = int(ort_threads)
         self.median_window = max(1, int(median_window))
+        self.depth_scale_factor = float(os.environ.get("DEPTH_SCALE_FACTOR", "1.0"))
 
         self._session = None
         self._input_name: str = ""
         self._prev_sectors: Optional[np.ndarray] = None
         self._sector_history: Deque[np.ndarray] = deque(maxlen=self.median_window)
         self._floor_profile_cache: dict[tuple[int, float], np.ndarray] = {}
+        self._last_floor_scale: float = float(self.spec.get("metric_scale_nominal", 1.0))
 
         if not lazy_load:
             self._ensure_session()
@@ -223,6 +241,7 @@ class DepthPerceptionBridge:
         """Reset temporal median & IIR filter state (call at start of each episode/exploration)."""
         self._prev_sectors = None
         self._sector_history.clear()
+        self._last_floor_scale = float(self.spec.get("metric_scale_nominal", 1.0))
 
     def _ensure_session(self) -> None:
         if self._session is not None:
@@ -286,15 +305,64 @@ class DepthPerceptionBridge:
         arr = (arr - IMAGENET_MEAN) / IMAGENET_STD
         return np.transpose(arr, (2, 0, 1))[None, ...].astype(np.float32)
 
-    def raw_to_metric_depth(self, raw_pred: np.ndarray) -> np.ndarray:
-        """Convert raw inverse-depth map into calibrated metric depth (meters)."""
+    def raw_to_metric_depth(
+        self,
+        raw_pred: np.ndarray,
+        tilt_rad: Optional[float] = None,
+        update_floor_anchor: bool = True,
+    ) -> np.ndarray:
+        """
+        Convert raw model output into metric depth (meters).
+
+        - Direct metric backends (`is_direct_metric=True`, e.g. Depth-Anything-V2-Metric-Hypersim-Small)
+          output linear distance in meters; we anchor the focal/height scale geometrically to the
+          known flat-floor perspective ramp (rows 64%..88%) whenever a floor slope (`> 1.15`) is
+          present, falling back to the last calibrated floor scale when facing a close vertical wall.
+        - Relative inverse-depth backends (`is_direct_metric=False`, e.g. midas_orion) use a fixed
+          affine inverse-depth mapping `1 / (a * raw + b)`.
+        """
+        raw = raw_pred.astype(np.float32)
+        if bool(self.spec.get("is_direct_metric", False)):
+            h = raw.shape[0]
+            fp = self._get_expected_floor_depth(h, tilt_rad=tilt_rad)[:, None]
+            r_top = max(0, min(h - 4, int(h * 0.64)))
+            r_bot = max(r_top + 4, min(h, int(h * 0.86)))
+            d_top = float(np.median(raw[r_top : r_top + 4, :]))
+            d_bot = float(np.median(raw[r_bot - 4 : r_bot, :]))
+            slope_ratio = d_top / max(d_bot, 1e-4)
+
+            if slope_ratio > 1.15:
+                s0 = int(h * 0.76)
+                s1 = max(s0 + 1, int(h * 0.88))
+                strip_fp = fp[s0:s1, :]
+                valid_rows = np.isfinite(strip_fp[:, 0]) & (strip_fp[:, 0] > 0.05)
+                if np.any(valid_rows):
+                    strip_ratio = raw[s0:s1, :][valid_rows, :] / strip_fp[valid_rows, :]
+                    est_inv_scale = float(np.median(strip_ratio))
+                    scale = float(np.clip(1.0 / max(est_inv_scale, 1e-4), 0.08, 1.50))
+                    if update_floor_anchor:
+                        self._last_floor_scale = scale
+                else:
+                    scale = self._last_floor_scale
+            else:
+                # Close vertical wall filling the bottom strip: preserve last floor-anchored scale
+                scale = self._last_floor_scale
+
+            depth_m = raw * scale * self.depth_scale_factor
+            return np.clip(depth_m, self.min_range_m, self.max_range_m).astype(np.float32)
+
         a = float(self.spec["inv_scale_a"])
         b = float(self.spec["inv_bias_b"])
-        inv_z = np.maximum(a * raw_pred.astype(np.float32) + b, 1.0 / (self.max_range_m * 1.5))
-        depth_m = 1.0 / inv_z
+        inv_z = np.maximum(a * raw + b, 1.0 / (self.max_range_m * 1.5))
+        depth_m = (1.0 / inv_z) * self.depth_scale_factor
         return np.clip(depth_m, self.min_range_m, self.max_range_m).astype(np.float32)
 
-    def estimate_depth_map(self, rgb_uint8: np.ndarray) -> np.ndarray:
+    def estimate_depth_map(
+        self,
+        rgb_uint8: np.ndarray,
+        tilt_rad: Optional[float] = None,
+        update_floor_anchor: bool = True,
+    ) -> np.ndarray:
         """Run ONNX monocular depth estimation and return metric depth map (H_out, W_out) in meters."""
         self._ensure_session()
         assert self._session is not None
@@ -304,7 +372,7 @@ class DepthPerceptionBridge:
             raw = raw[0, 0]
         elif raw.ndim == 3:
             raw = raw[0]
-        return self.raw_to_metric_depth(raw)
+        return self.raw_to_metric_depth(raw, tilt_rad=tilt_rad, update_floor_anchor=update_floor_anchor)
 
     def extract_16_sectors(self, depth_m: np.ndarray, apply_floor_mask: bool = True) -> np.ndarray:
         """
@@ -313,20 +381,19 @@ class DepthPerceptionBridge:
         Layout (matching AiNexNavigationEnv head_camera mode):
         - sectors[0:8]: Upper band (rows 22%..56%), 8 columns ordered right-to-left
           (matching ray angle order -38 deg .. +38 deg where +angle is robot's LEFT).
-        - sectors[8:16]: Lower band (rows 56%..86%), 8 columns ordered right-to-left.
+        - sectors[8:16]: Lower band (rows 56%..88%), 8 columns ordered right-to-left.
         """
         h, w = depth_m.shape[:2]
         work = np.clip(depth_m.astype(np.float32), self.min_range_m, self.max_range_m).copy()
 
         if apply_floor_mask:
             floor_profile = self._get_expected_floor_depth(h)[:, None]
-            # Unobstructed flat floor tracks `floor_profile` within [floor_margin_ratio, 1.42].
-            # When a flat/featureless vertical wall fills the close foreground (fp <= 0.80m),
-            # relative monocular models shift its depth beyond the floor plane; flagging pixels
-            # > 1.42*fp prevents erasing flat walls as "floor" while avoiding midas_orion open-floor noise.
+            # Unobstructed flat floor tracks `floor_profile` within [floor_margin_ratio, 1.35].
+            # When a flat/featureless vertical wall fills the close foreground (fp <= 0.90m),
+            # flagging pixels > 1.35*fp prevents erasing flat walls as "floor".
             fg_wall_occluded = (
                 (floor_profile <= 0.90)
-                & (work > 1.30 * floor_profile)
+                & (work > 1.35 * floor_profile)
                 & (work < self.max_range_m * 0.98)
             )
             is_floor = (work >= (self.floor_margin_ratio * floor_profile)) & (~fg_wall_occluded)
@@ -337,7 +404,7 @@ class DepthPerceptionBridge:
 
         y0 = int(h * 0.22)
         y1 = int(h * 0.56)
-        y2 = int(h * 0.94)
+        y2 = int(h * 0.88)
         bands = (work[y0:y1, :], work[y1:y2, :])
 
         # Columns in image go left (+yaw) -> right (-yaw); reverse so sector 0 = right (-38 deg), sector 7 = left (+38 deg)
@@ -396,12 +463,11 @@ class DepthPerceptionBridge:
         lean rotating into lateral roll (effective world pitch rises from -26.8 deg to -21.9 deg)
         and evaluates upper-to-mid frontal rows without strict foreground wall-occlusion clamping.
         """
-        depth_m = self.estimate_depth_map(rgb_uint8)
-        h, w = depth_m.shape[:2]
-        work = np.clip(depth_m.astype(np.float32), self.min_range_m, self.max_range_m).copy()
-
         if lateral_scan:
             lat_pitch_rad = math.radians(-21.9)
+            depth_m = self.estimate_depth_map(rgb_uint8, tilt_rad=lat_pitch_rad, update_floor_anchor=False)
+            h, w = depth_m.shape[:2]
+            work = np.clip(depth_m.astype(np.float32), self.min_range_m, self.max_range_m).copy()
             floor_profile = self._get_expected_floor_depth(h, tilt_rad=lat_pitch_rad)[:, None]
             is_floor = work >= (self.floor_margin_ratio * floor_profile)
             work[is_floor] = self.max_range_m
@@ -411,6 +477,7 @@ class DepthPerceptionBridge:
                 return self.max_range_m
             return float(np.clip(np.percentile(band, 15), self.min_range_m, self.max_range_m))
 
+        depth_m = self.estimate_depth_map(rgb_uint8, update_floor_anchor=False)
         saved_prev = None if self._prev_sectors is None else self._prev_sectors.copy()
         saved_hist = list(self._sector_history)
         try:

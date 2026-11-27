@@ -287,6 +287,11 @@ def main():
         thread_vigilancia = None
 
         while True:
+            # Mantener activo el contador de actividad mientras dura la exploración autónoma
+            # para evitar que la vigilancia facial YuNet se dispare justo al decir "Nelson, para".
+            if modo_exploracion_evento.is_set():
+                ultimo_tiempo_comando = time.time()
+
             # Disparar vigilancia facial en segundo plano de manera no bloqueante
             if not modo_exploracion_evento.is_set() and not vigilancia_en_curso.is_set():
                 if (time.time() - ultimo_tiempo_comando) > TIEMPO_INACTIVIDAD_MAX:

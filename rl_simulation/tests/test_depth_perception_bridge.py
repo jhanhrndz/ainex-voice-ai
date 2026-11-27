@@ -76,7 +76,7 @@ def test_median_filter_rejects_isolated_stride_glitch():
     bridge.extract_16_sectors(clear_map, apply_floor_mask=False)
     # Single isolated glitch frame in LOWER band -> median([1.0, 1.0, 0.18]) == 1.0 (rejected!)
     lower_glitch_map = clear_map.copy()
-    lower_glitch_map[int(h * 0.56) : int(h * 0.94), :] = 0.36
+    lower_glitch_map[int(h * 0.56) : int(h * 0.88), :] = 0.36
     s_glitch = bridge.extract_16_sectors(lower_glitch_map, apply_floor_mask=False)
     assert np.allclose(s_glitch[8:16], 1.0, atol=1e-3), f"1-frame lower glitch should be rejected: {s_glitch[8:16]}"
 
@@ -112,6 +112,40 @@ def test_flat_wall_foreground_occlusion_not_erased_as_floor():
     assert float(np.min(sectors) * bridge.max_range_m) < 0.65, (
         f"Flat foreground wall was erroneously masked as floor: min={np.min(sectors)*2:.2f}m"
     )
+
+
+def test_direct_metric_floor_anchoring_and_vertical_wall_guard():
+    """Verify direct metric backend auto-anchors to floor plane scale and preserves scale on close walls."""
+    bridge = DepthPerceptionBridge(backend="depth_anything_metric", lazy_load=True, iir_alpha=1.0)
+    assert bridge.spec["is_direct_metric"] is True
+    h, w = 210, 280
+    fp = bridge._get_expected_floor_depth(h)
+    # Simulate a 5x scale-shifted raw metric floor (e.g. focal/height ratio 5.0)
+    raw_floor = np.repeat((np.minimum(fp, 2.0) * 5.0)[:, None], w, axis=1).astype(np.float32)
+    dm_floor = bridge.raw_to_metric_depth(raw_floor)
+    # Floor anchor should recover scale ~0.20 so floor matches expected profile (~0.45m at bottom)
+    assert bridge._last_floor_scale == pytest.approx(0.20, rel=0.10)
+    sectors_floor = bridge.extract_16_sectors(dm_floor, apply_floor_mask=True)
+    assert np.allclose(sectors_floor, 1.0, atol=1e-2)
+
+    # Close vertical wall (constant 1.5m raw -> 0.30m real at scale 0.20, slope=1.00 <= 1.15)
+    # must NOT be rescaled up to floor depth!
+    raw_wall = np.full((h, w), 1.5, dtype=np.float32)
+    dm_wall = bridge.raw_to_metric_depth(raw_wall)
+    assert float(np.median(dm_wall)) == pytest.approx(0.30, abs=0.05)
+
+
+def test_depth_anything_metric_hypersim_onnx_inference_on_synthetic_frame():
+    """Smoke test true Depth-Anything-V2-Metric-Hypersim-Small ONNX CPU inference (0 VRAM)."""
+    bridge = DepthPerceptionBridge(backend="depth_anything_metric", lazy_load=False)
+    rgb = np.full((240, 320, 3), 120, dtype=np.uint8)
+    result = bridge.process_frame(rgb)
+
+    assert result.sectors.shape == (16,)
+    assert np.all(result.sectors >= 0.0)
+    assert np.all(result.sectors <= 1.0)
+    assert result.latency_ms < 1500.0
+    assert result.backend == "depth_anything_metric"
 
 
 def test_midas_orion_onnx_inference_on_synthetic_frame():

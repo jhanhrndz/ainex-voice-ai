@@ -178,6 +178,8 @@ class ExploreSim2RealController:
         self._last_scan_time_t: float = -1e9
         self._last_scan_dir: float = 0.0
         self._last_scan_kept_dir: bool = False
+        self._consecutive_scan_keeps: int = 0
+        self._recent_scan_count: int = 0
 
         self._load_policy(require_policy=require_policy)
 
@@ -225,6 +227,8 @@ class ExploreSim2RealController:
         self._last_scan_time_t = -1e9
         self._last_scan_dir = 0.0
         self._last_scan_kept_dir = False
+        self._consecutive_scan_keeps = 0
+        self._recent_scan_count = 0
 
     def apply_head_scan_result(
         self,
@@ -235,18 +239,22 @@ class ExploreSim2RealController:
     ) -> float:
         """
         Commit the controller to pivot toward the clearest side measured during HEAD_SCAN.
-        If a second consecutive scan occurs within `scan_memory_s` (15s), retains the
-        previous turn direction (anti-ping-pong) so Nelson completes a full 120-180 deg
-        escape out of deep corners instead of oscillating IZQ <-> DER.
+        If a consecutive scan occurs within `scan_memory_s` (15s), retains the previous turn
+        direction for at most 2 consecutive keeps (enough to complete a 120-180 deg escape out
+        of deep corners without ever locking into an infinite spin).
         """
         now = time.monotonic() if now_s is None else float(now_s)
         recent_scan = (now - self._last_scan_time_t) < self.scan_memory_s
-        if recent_scan and self._last_scan_dir != 0.0:
+        if recent_scan and self._last_scan_dir != 0.0 and self._consecutive_scan_keeps < 2:
             chosen_dir = self._last_scan_dir
             self._last_scan_kept_dir = True
+            self._consecutive_scan_keeps += 1
+            self._recent_scan_count += 1
         else:
             chosen_dir = 1.0 if float(left_clearance_m) >= float(right_clearance_m) else -1.0
             self._last_scan_kept_dir = False
+            self._consecutive_scan_keeps = 0
+            self._recent_scan_count = (self._recent_scan_count + 1) if recent_scan else 1
 
         self._last_scan_time_t = now
         self._last_scan_dir = chosen_dir
@@ -317,6 +325,8 @@ class ExploreSim2RealController:
                 # Clear sustained straight walking resets corner scan memory
                 self._last_scan_dir = 0.0
                 self._last_scan_kept_dir = False
+                self._consecutive_scan_keeps = 0
+                self._recent_scan_count = 0
 
             # Sudden tall obstacle / pedestrian crossing into a previously CLEAR corridor (>1.05m -> <0.58m),
             # gated by a 5.0s cooldown so wall edges never spam repeated YIELD pauses.
@@ -364,13 +374,25 @@ class ExploreSim2RealController:
                 self._clear_since_t = None
 
         elif self.state in ("EVADE", "HEAD_SCAN"):
-            # Require clear frontal cone + safe lateral clearance (0.78m) for 0.55s so feet clear
-            # low shoes cleanly and Nelson angles away from parallel walls instead of scraping them.
-            corridor_clear = (min_center > 1.15) and (min_wide > 0.78)
+            # Require clear frontal cone + safe lateral clearance so feet clear low shoes cleanly
+            # and Nelson angles away from parallel walls; relax slightly after repeated scans so
+            # narrow furniture gaps are still navigable, and cancel forced_pivot early on wide exits.
+            if self._recent_scan_count >= 2:
+                corridor_clear = (min_center > 1.00) and (min_wide > 0.62)
+                needed_confirm_s = min(0.25, self.clear_confirm_s)
+            else:
+                corridor_clear = (min_center > 1.12) and (min_wide > 0.72)
+                needed_confirm_s = min(0.45, self.clear_confirm_s)
+
+            if in_forced_pivot and (min_center > 1.15) and (min_wide > 0.72):
+                # Never overshoot a wide-open exit just because forced_pivot has 0.3s remaining
+                self._forced_pivot_until_t = now
+                in_forced_pivot = False
+
             if corridor_clear and not in_forced_pivot:
                 if self._clear_since_t is None:
                     self._clear_since_t = now
-                elif (now - self._clear_since_t) >= self.clear_confirm_s:
+                elif (now - self._clear_since_t) >= needed_confirm_s:
                     # Clean exit back to CRUISE with extra lateral clearance margin
                     self.state = "CRUISE"
                     self._cruise_since_t = now

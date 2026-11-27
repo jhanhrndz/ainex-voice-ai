@@ -43,7 +43,7 @@ param(
     [int]$CameraPort = 8080,
     [switch]$UseRL,
     [switch]$Obstacles,
-    [ValidateSet("raycast", "midas_orion", "depth_anything_metric")]
+    [ValidateSet("raycast", "midas_orion", "depth_anything_metric", "depth_anything_relative")]
     [string]$DepthBackend = "depth_anything_metric",
     [switch]$DryRun
 )

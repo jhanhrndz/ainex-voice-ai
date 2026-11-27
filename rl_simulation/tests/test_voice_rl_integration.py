@@ -105,14 +105,19 @@ def test_explore_fsm_cruise_anti_oscillation_and_head_scan():
     chosen1 = ctrl.apply_head_scan_result(left_clearance_m=0.65, right_clearance_m=1.60, now_s=11.0, pivot_duration_s=0.55)
     assert chosen1 == -1.0
 
-    # 5. If a 2nd HEAD_SCAN triggers within 15s (deep corner) even if LEFT reads higher,
-    # anti-ping-pong MUST KEEP RIGHT (-1.0) to complete 120-180 deg escape!
+    # 5. If a 2nd and 3rd HEAD_SCAN trigger within 15s (deep corner), anti-ping-pong keeps RIGHT (-1.0)
+    # for up to 2 consecutive keeps to complete 120-180 deg escape, then releases on the 4th scan so it
+    # can NEVER lock into an infinite same-direction spin!
     chosen2 = ctrl.apply_head_scan_result(left_clearance_m=1.90, right_clearance_m=0.70, now_s=18.0, pivot_duration_s=0.55)
-    assert chosen2 == -1.0, "Anti-ping-pong must keep previous scan direction within 15s!"
+    assert chosen2 == -1.0, "Anti-ping-pong must keep previous scan direction on 1st keep within 15s!"
+    chosen3 = ctrl.apply_head_scan_result(left_clearance_m=1.90, right_clearance_m=0.70, now_s=24.0, pivot_duration_s=0.55)
+    assert chosen3 == -1.0, "Anti-ping-pong allows up to 2 consecutive keeps for deep 180-deg escape!"
+    chosen4 = ctrl.apply_head_scan_result(left_clearance_m=1.90, right_clearance_m=0.70, now_s=30.0, pivot_duration_s=0.55)
+    assert chosen4 == 1.0, "After 2 consecutive keeps, scan must release and choose the genuinely open side!"
 
-    # 6. Once short 0.55s pivot passes and center is clear for >=0.35s -> exits promptly to CRUISE
-    ctrl.compute_command(clear, now_s=18.7)
-    c_exit = ctrl.compute_command(clear, now_s=19.2)
+    # 6. Once center is clear -> exits promptly to CRUISE (cancelling forced_pivot early on wide-open exit)
+    ctrl.compute_command(clear, now_s=30.2)
+    c_exit = ctrl.compute_command(clear, now_s=30.6)
     assert c_exit.state == "CRUISE"
     assert abs(c_exit.cmd[2]) <= 0.18
 
