@@ -19,13 +19,19 @@ from time import sleep
 
 # =====================================================================
 # PARÁMETROS FÍSICOS SEGUROS PARA EXPLORACIÓN CONTINUA (TAREA 3 - `vel`)
-# Perfil Normal (igual al paso habitual de Nelson), ajustables vía env.
+# Caminata recta normal (gear=3) + giro suave estabilizado (gear=2, sin strafe y, con rampa).
+# Todos ajustables vía variables de entorno sin modificar código.
 # =====================================================================
-VEL_STEP_GEAR = int(os.environ.get("VEL_STEP_GEAR", "3"))          # Engranaje entero Hiwonder (1..4)
-VEL_MAX_X_AMP = float(os.environ.get("VEL_MAX_X_AMP", "0.020"))    # Amplitud máxima frontal (m/paso)
-VEL_MAX_Y_AMP = float(os.environ.get("VEL_MAX_Y_AMP", "0.004"))    # Amplitud máxima lateral (m/paso)
-VEL_MAX_ROT_DEG = float(os.environ.get("VEL_MAX_ROT_DEG", "10.0")) # Giro máximo (+izq / -der, deg/paso)
-VEL_X_DEADZONE = float(os.environ.get("VEL_X_DEADZONE", "0.002"))  # Zona muerta para pivot limpio en sitio
+VEL_STEP_GEAR = int(os.environ.get("VEL_STEP_GEAR", "3"))              # Engranaje recto Hiwonder (1..4)
+VEL_TURN_GEAR = int(os.environ.get("VEL_TURN_GEAR", "2"))              # Engranaje más pausado al girar
+VEL_TURN_ENTER_DEG = float(os.environ.get("VEL_TURN_ENTER_DEG", "3.0"))# Umbral para bajar a gear de giro
+VEL_TURN_EXIT_DEG = float(os.environ.get("VEL_TURN_EXIT_DEG", "1.5"))  # Histéresis para volver a gear recto
+VEL_MAX_X_AMP = float(os.environ.get("VEL_MAX_X_AMP", "0.020"))        # Amplitud máxima frontal (m/paso)
+VEL_MAX_Y_AMP = float(os.environ.get("VEL_MAX_Y_AMP", "0.0"))          # 0.0 en físico evita balanceo lateral al girar
+VEL_MAX_ROT_DEG = float(os.environ.get("VEL_MAX_ROT_DEG", "6.5"))      # Giro suave (+izq / -der, deg/paso)
+VEL_X_DEADZONE = float(os.environ.get("VEL_X_DEADZONE", "0.002"))      # Zona muerta para pivot limpio en sitio
+VEL_SLEW_X_PER_S = float(os.environ.get("VEL_SLEW_X_PER_S", "0.018"))  # Rampa máxima de avance (m/s)
+VEL_SLEW_ROT_PER_S = float(os.environ.get("VEL_SLEW_ROT_PER_S", "7.0"))# Rampa máxima de giro (deg/s)
 VEL_WATCHDOG_TIMEOUT_S = float(os.environ.get("VEL_WATCHDOG_TIMEOUT_S", "1.8"))
 SERVO_EXPLORA_PULSE = int(os.environ.get("SERVO_EXPLORA_PULSE", "480"))  # Inclinación ligera física (~-5° bajo frente)
 
@@ -124,7 +130,90 @@ class VelWatchdog:
         return (ts - self.last_vel_ts) > self.timeout_s
 
 
+class VelSmoother:
+    """
+    Suavizador biomecánico de transiciones para el robot físico Nelson:
+    - Aplica rampa (slew-rate) sobre `x_amp` y `rot_deg` para evitar tirones al iniciar/frenar un giro.
+    - Conmuta con histéresis entre `VEL_STEP_GEAR` (3, caminata recta) y `VEL_TURN_GEAR` (2, giro estable).
+    - Evita re-publicar micro-fluctuaciones innecesarias a `GaitManager.move()`.
+    """
+
+    def __init__(
+        self,
+        straight_gear=VEL_STEP_GEAR,
+        turn_gear=VEL_TURN_GEAR,
+        turn_enter_deg=VEL_TURN_ENTER_DEG,
+        turn_exit_deg=VEL_TURN_EXIT_DEG,
+        slew_x_per_s=VEL_SLEW_X_PER_S,
+        slew_rot_per_s=VEL_SLEW_ROT_PER_S,
+    ):
+        self.straight_gear = max(1, min(4, int(straight_gear)))
+        self.turn_gear = max(1, min(4, int(turn_gear)))
+        self.turn_enter_deg = float(turn_enter_deg)
+        self.turn_exit_deg = float(turn_exit_deg)
+        self.slew_x_per_s = max(0.002, float(slew_x_per_s))
+        self.slew_rot_per_s = max(1.0, float(slew_rot_per_s))
+        self.reset()
+
+    def reset(self):
+        self.cur_x = 0.0
+        self.cur_y = 0.0
+        self.cur_rot = 0.0
+        self.cur_gear = self.straight_gear
+        self._last_ts = None
+        self._last_sent = None
+
+    @staticmethod
+    def _slew(cur, target, max_delta):
+        diff = target - cur
+        if abs(diff) <= max_delta:
+            return target
+        return cur + (max_delta if diff > 0.0 else -max_delta)
+
+    def update(self, target_x, target_y, target_rot, now=None):
+        ts = time.monotonic() if now is None else float(now)
+        if self._last_ts is None:
+            dt = 0.25
+        else:
+            dt = max(0.05, min(0.50, ts - self._last_ts))
+        self._last_ts = ts
+
+        self.cur_x = self._slew(self.cur_x, float(target_x), self.slew_x_per_s * dt)
+        self.cur_y = self._slew(self.cur_y, float(target_y), 0.008 * dt)
+        self.cur_rot = self._slew(self.cur_rot, float(target_rot), self.slew_rot_per_s * dt)
+
+        # Histéresis de cadencia: paso normal (3) recto, paso más estable (2) durante giros
+        abs_rot = abs(self.cur_rot)
+        if self.cur_gear != self.turn_gear and abs_rot >= self.turn_enter_deg:
+            self.cur_gear = self.turn_gear
+        elif self.cur_gear != self.straight_gear and abs_rot <= self.turn_exit_deg:
+            self.cur_gear = self.straight_gear
+
+        # Al girar fuerte (> 3.5°), limitar suavemente el avance frontal para mantener ZMP centrado
+        eff_x = self.cur_x
+        if abs_rot >= 3.5:
+            eff_x = min(eff_x, 0.008)
+        if eff_x < VEL_X_DEADZONE:
+            eff_x = 0.0
+
+        cmd = (int(self.cur_gear), round(eff_x, 4), round(self.cur_y, 4), round(self.cur_rot, 1))
+        if self._last_sent is None:
+            should_send = True
+        else:
+            lg, lx, ly, lr = self._last_sent
+            should_send = (
+                cmd[0] != lg
+                or abs(cmd[1] - lx) >= 0.002
+                or abs(cmd[2] - ly) >= 0.001
+                or abs(cmd[3] - lr) >= 0.8
+            )
+        if should_send:
+            self._last_sent = cmd
+        return cmd, should_send
+
+
 vel_watchdog = VelWatchdog()
+vel_smoother = VelSmoother()
 _current_pan_pulse = 500
 
 
@@ -144,8 +233,9 @@ def _log_err(msg, *args):
 
 
 def detener_marcha_segura(motivo=""):
-    """Detiene inmediatamente GaitManager y limpia el estado del watchdog."""
+    """Detiene inmediatamente GaitManager y limpia el estado del watchdog y suavizador."""
     vel_watchdog.clear()
+    vel_smoother.reset()
     if gait_manager is not None:
         try:
             gait_manager.stop()
@@ -265,21 +355,28 @@ def ejecutar_comando(comando, now=None):
         if parsed is None:
             _log_warn(f"⚠️ Comando vel malformado: '{comando}'")
             return
-        step_vel, x_amp, y_amp, rot_deg = map_vel_to_physical_gait(*parsed)
+        _, target_x, target_y, target_rot = map_vel_to_physical_gait(*parsed)
         entered_vel = vel_watchdog.mark_vel(now=now)
         if entered_vel:
+            vel_smoother.reset()
             # Habilitar GaitManager solo en la transición de entrada para evitar micro-pausas en marcha
             try:
                 gait_manager.enable()
             except Exception:
                 pass
             _log_info(
-                "🚀 [EXPLORA] Modo vel continuo activo (gear=%d, max_x=%.3fm, max_rot=%.1f°)",
+                "🚀 [EXPLORA] Modo vel suave activo (gear recto=%d/giro=%d, max_x=%.3fm, max_y=%.3fm, max_rot=%.1f°)",
                 VEL_STEP_GEAR,
+                VEL_TURN_GEAR,
                 VEL_MAX_X_AMP,
+                VEL_MAX_Y_AMP,
                 VEL_MAX_ROT_DEG,
             )
-        gait_manager.move(step_vel, x_amp, y_amp, rot_deg)
+        (step_vel, x_amp, y_amp, rot_deg), should_send = vel_smoother.update(
+            target_x, target_y, target_rot, now=now
+        )
+        if entered_vel or should_send:
+            gait_manager.move(step_vel, x_amp, y_amp, rot_deg)
         return
     elif comando == "adelante":
         vel_watchdog.clear()

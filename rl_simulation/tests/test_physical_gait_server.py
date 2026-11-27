@@ -34,19 +34,50 @@ def test_parse_and_map_vel_enforces_integer_gear_and_physical_clamps():
     assert t800.parse_vel_command("vel bad input") is None
     assert t800.parse_vel_command("adelante") is None
 
-    # Full forward + max left turn -> integer gear 3, max_x=0.020, max_y=0.004, max_rot=+10.0 (+LEFT)
+    # Full forward + max left turn -> integer gear 3, max_x=0.020, zero lateral strafe (y=0.0), smooth max_rot=+6.5
     gear, x_amp, y_amp, rot = t800.map_vel_to_physical_gait(1.0, 1.0, 1.0)
     assert isinstance(gear, int) and gear == 3
     assert x_amp == pytest.approx(0.020, abs=1e-5)
-    assert y_amp == pytest.approx(0.004, abs=1e-5)
-    assert rot == pytest.approx(10.0, abs=1e-3)
+    assert y_amp == pytest.approx(0.0, abs=1e-5)
+    assert rot == pytest.approx(6.5, abs=1e-3)
 
     # Close pivot (-0.85 vx -> v_x_norm=0.075 -> 0.0015m < 0.002 deadzone -> clean 0.0 in-place pivot)
     gear_p, x_p, y_p, rot_p = t800.map_vel_to_physical_gait(-0.85, -0.5, -1.0)
     assert isinstance(gear_p, int) and gear_p == 3
     assert x_p == 0.0
-    assert y_p == pytest.approx(-0.002, abs=1e-5)
-    assert rot_p == pytest.approx(-10.0, abs=1e-3)  # -RIGHT matches physical `derecha`
+    assert y_p == pytest.approx(0.0, abs=1e-5)
+    assert rot_p == pytest.approx(-6.5, abs=1e-3)  # -RIGHT matches physical `derecha`
+
+
+def test_vel_smoother_ramps_gently_and_switches_turn_gear():
+    """Verify VelSmoother ramps x_amp and rot_deg gradually and drops cadence from gear 3 -> 2 while turning."""
+    t800 = _load_t800_module()
+    smoother = t800.VelSmoother()
+
+    # Straight cruise starts smoothly at gear 3 (ramps up without jumping straight to 0.020)
+    cmd0, send0 = smoother.update(0.020, 0.0, 0.0, now=1.0)
+    assert send0 is True
+    assert cmd0[0] == 3 and 0.003 <= cmd0[1] <= 0.006 and cmd0[3] == 0.0
+
+    # After ~1.0s straight, reaches full 0.020m at gear 3
+    for t in (1.25, 1.50, 1.75, 2.00):
+        cmd_c, _ = smoother.update(0.020, 0.0, 0.0, now=t)
+    assert cmd_c[0] == 3 and cmd_c[1] == pytest.approx(0.020, abs=0.001)
+
+    # Sudden full-right turn command -> ramps gradually (never jumps 0 -> -6.5 in 1 step!) and drops to gear 2
+    cmd_t1, send_t1 = smoother.update(0.0, 0.0, -6.5, now=2.25)
+    assert send_t1 is True
+    assert abs(cmd_t1[3]) <= 2.2, f"Turn jumped too abruptly on 1st tick: {cmd_t1}"
+    cmd_t2, _ = smoother.update(0.0, 0.0, -6.5, now=2.50)
+    assert cmd_t2[0] == 2, f"Expected calmer turn gear=2 once |rot|>=3 deg, got {cmd_t2}"
+    assert cmd_t2[2] == 0.0  # zero lateral strafe
+
+    # Duplicate steady command does not spam GaitManager.move()
+    for t in (2.75, 3.00, 3.25):
+        smoother.update(0.0, 0.0, -6.5, now=t)
+    cmd_steady, send_steady = smoother.update(0.0, 0.0, -6.5, now=3.50)
+    assert cmd_steady[0] == 2 and cmd_steady[3] == pytest.approx(-6.5, abs=0.2)
+    assert send_steady is False
 
 
 def test_servo_explora_and_vel_entry_enable_and_watchdog(monkeypatch):
@@ -73,14 +104,15 @@ def test_servo_explora_and_vel_entry_enable_and_watchdog(monkeypatch):
     t800.ejecutar_comando("servo_derecha")
     fake_servo.assert_called_with(23, 250, 1800)
 
-    # 2. First vel command enables gait_manager once and starts walking with int gear
+    # 2. First vel command enables gait_manager once and starts gently ramped walking with int gear
     t800.ejecutar_comando("vel 0.8 0.0 0.5", now=10.0)
     assert fake_gait.enable.call_count == 1
     assert fake_gait.move.call_count == 1
     args1 = fake_gait.move.call_args[0]
     assert isinstance(args1[0], int) and args1[0] == 3
-    assert 0.015 <= args1[1] <= 0.020
-    assert args1[3] == pytest.approx(5.0, abs=0.1)
+    assert 0.002 <= args1[1] <= 0.006  # gentle initial ramp
+    assert args1[2] == 0.0             # zero lateral strafe
+    assert 0.5 <= args1[3] <= 2.2      # gentle initial turn ramp
 
     # 3. Second vel command does NOT call enable() redundantly (avoids physical ROS gait stutter)
     t800.ejecutar_comando("vel 0.6 0.0 -0.8", now=10.2)
