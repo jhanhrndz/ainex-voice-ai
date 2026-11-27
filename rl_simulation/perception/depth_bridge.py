@@ -116,6 +116,7 @@ class LatestHttpFrameReader:
         self._latest_ts: float = 0.0
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._active_stream = None
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -128,6 +129,13 @@ class LatestHttpFrameReader:
 
     def stop(self) -> None:
         self._stop_event.set()
+        stream = self._active_stream
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:
+                pass
+            self._active_stream = None
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=1.5)
         self._thread = None
@@ -188,8 +196,69 @@ class LatestHttpFrameReader:
                 continue
         return self._fetch_from_mjpeg_stream()
 
+    def _stream_mjpeg_loop(self) -> bool:
+        """
+        Keep a SINGLE persistent HTTP MJPEG `/stream` connection open so ROS `web_video_server`
+        on Raspberry Pi holds only 1 subscriber and never leaks CLOSE-WAIT sockets.
+        Returns True if at least one valid frame was received before stream end/error.
+        """
+        received_any = False
+        try:
+            req = urllib.request.Request(
+                self._stream_url,
+                headers={"User-Agent": "AiNexDepthBridge/2.0", "Accept": "multipart/x-mixed-replace,image/jpeg"},
+            )
+            with urllib.request.urlopen(req, timeout=max(2.0, self.timeout_s)) as stream:
+                self._active_stream = stream
+                buf = b""
+                while not self._stop_event.is_set():
+                    chunk = stream.read(16384)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    # Always keep only the newest complete JPEG frame inside the buffer (drop stale backlog)
+                    last_jpg = None
+                    while True:
+                        a = buf.find(b"\xff\xd8")
+                        if a == -1:
+                            buf = b""
+                            break
+                        b = buf.find(b"\xff\xd9", a + 2)
+                        if b == -1:
+                            if a > 0:
+                                buf = buf[a:]
+                            if len(buf) > 1_500_000:
+                                buf = b""
+                            break
+                        last_jpg = buf[a : b + 2]
+                        buf = buf[b + 2 :]
+
+                    if last_jpg is not None:
+                        arr = np.frombuffer(last_jpg, dtype=np.uint8)
+                        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                        if bgr is not None and bgr.size > 0:
+                            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                            self.active_endpoint = self._stream_url
+                            received_any = True
+                            with self._lock:
+                                self._latest_rgb = rgb
+                                self._latest_ts = time.perf_counter()
+        except Exception:
+            pass
+        return received_any
+
     def _poll_loop(self) -> None:
         while not self._stop_event.is_set():
+            # 1. Prefer persistent MJPEG stream (1 socket, 1 ROS subscriber, 20-30 FPS, zero CLOSE-WAIT leaks)
+            had_stream = self._stream_mjpeg_loop()
+            if self._stop_event.is_set():
+                break
+            if had_stream:
+                # Brief backoff before reconnecting persistent MJPEG stream
+                self._stop_event.wait(0.35)
+                continue
+
+            # 2. Fallback: gentle snapshot polling (<= 4 Hz) for snapshot-only servers
             t0 = time.perf_counter()
             rgb = self.fetch_once()
             if rgb is not None:
@@ -197,7 +266,7 @@ class LatestHttpFrameReader:
                     self._latest_rgb = rgb
                     self._latest_ts = time.perf_counter()
             elapsed = time.perf_counter() - t0
-            sleep_s = self.poll_period - elapsed
+            sleep_s = max(0.25, self.poll_period) - elapsed
             if sleep_s > 0:
                 self._stop_event.wait(sleep_s)
 
