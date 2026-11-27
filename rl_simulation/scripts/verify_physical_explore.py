@@ -132,10 +132,10 @@ def run_dry_run(
             print("❌ No se pudo conectar al puerto TCP 9000 de Nelson. Verifica ainex-gait.service.")
             return 1
         _send_tcp_safe(robot_ip, tcp_port, "servo_centro")
-        time.sleep(0.85)
+        time.sleep(1.25)
         _send_tcp_safe(robot_ip, tcp_port, "servo_explora")
-        time.sleep(0.75)
-        print("✅ TCP OK. Cabeza en posición de exploración (-17°). Piernas detenidas.\n")
+        time.sleep(1.15)
+        print("✅ TCP OK. Cabeza en posición de exploración suave (pulso 480). Piernas detenidas.\n")
 
     print("[2/3] Cargando DepthPerceptionBridge + ExploreSim2RealController (CPU, 0 VRAM)...")
     bridge = DepthPerceptionBridge(backend=backend, lazy_load=False)
@@ -170,19 +170,19 @@ def run_dry_run(
         print(f"✅ Video activo: {rgb.shape[1]}x{rgb.shape[0]} desde {reader.active_endpoint}\n")
 
         if test_head_scan and not skip_tcp:
-            print("👀 [PRUEBA HEAD_SCAN SIN CAMINAR] Escaneando IZQUIERDA -> DERECHA -> CENTRO...")
+            print("👀 [PRUEBA HEAD_SCAN SUAVE SIN CAMINAR] Escaneando IZQUIERDA -> DERECHA -> CENTRO...")
             _send_tcp_safe(robot_ip, tcp_port, "servo_izquierda")
-            time.sleep(1.1)
+            time.sleep(1.5)
             rgb_l, _ = reader.get_latest_frame()
             l_clr = bridge.estimate_static_clearance(rgb_l, lateral_scan=True) if rgb_l is not None else 0.0
             _send_tcp_safe(robot_ip, tcp_port, "servo_derecha")
-            time.sleep(1.3)
+            time.sleep(2.2)
             rgb_r, _ = reader.get_latest_frame()
             r_clr = bridge.estimate_static_clearance(rgb_r, lateral_scan=True) if rgb_r is not None else 0.0
             _send_tcp_safe(robot_ip, tcp_port, "servo_centro")
-            time.sleep(0.9)
+            time.sleep(1.4)
             _send_tcp_safe(robot_ip, tcp_port, "servo_explora")
-            time.sleep(0.7)
+            time.sleep(1.1)
             lado = "IZQUIERDA" if l_clr >= r_clr else "DERECHA"
             print(f"🧭 [RESULTADO HEAD_SCAN] Izq={l_clr:.2f}m | Der={r_clr:.2f}m → Elegiría: {lado}\n")
             bridge.reset()

@@ -158,10 +158,11 @@ def _ejecutar_escaneo_cabeza(reader, depth_bridge, explore_ctrl):
                 return None
         return float(sum(lecturas) / len(lecturas)) if lecturas else 0.5
 
-    extra_fisico_izq = 0.15 if ROBOT_BACKEND == "physical" else 0.0
-    extra_fisico_der = 0.10 if ROBOT_BACKEND == "physical" else 0.0
+    extra_fisico_izq = 0.60 if ROBOT_BACKEND == "physical" else 0.0
+    extra_fisico_der = 0.85 if ROBOT_BACKEND == "physical" else 0.0
+    extra_fisico_centro = 0.55 if ROBOT_BACKEND == "physical" else 0.0
 
-    # 1. Mirar a la izquierda (mover_camara ya espera 0.70s + margen de estabilización)
+    # 1. Mirar a la izquierda (mover_camara ya espera 0.70s + margen suave para servo físico 1100ms)
     robot_client.mover_camara("izquierda")
     if not _espera_interrumpible(0.25 + extra_fisico_izq):
         return False
@@ -169,7 +170,7 @@ def _ejecutar_escaneo_cabeza(reader, depth_bridge, explore_ctrl):
     if left_clear is None:
         return False
 
-    # 2. Mirar a la derecha (recorrido completo de 500 pulsos -> espera extra para evitar motion blur)
+    # 2. Mirar a la derecha (recorrido completo de 500 pulsos -> servo físico suave 1800ms)
     robot_client.mover_camara("derecha")
     if not _espera_interrumpible(0.60 + extra_fisico_der):
         return False
@@ -177,10 +178,12 @@ def _ejecutar_escaneo_cabeza(reader, depth_bridge, explore_ctrl):
     if right_clear is None:
         return False
 
-    # 3. Volver al centro manteniendo inclinación de exploración (-17°)
+    # 3. Volver al centro manteniendo inclinación de exploración
     robot_client.mover_camara("centro")
+    if not _espera_interrumpible(extra_fisico_centro):
+        return False
     robot_client.inclinar_camara("explora")
-    if not _espera_interrumpible(0.20):
+    if not _espera_interrumpible(0.20 + (0.45 if ROBOT_BACKEND == "physical" else 0.0)):
         return False
 
     depth_bridge.reset()

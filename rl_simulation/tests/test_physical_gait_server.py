@@ -62,9 +62,16 @@ def test_servo_explora_and_vel_entry_enable_and_watchdog(monkeypatch):
     monkeypatch.setattr(t800, "sleep", lambda _s: None)
     t800.vel_watchdog.clear()
 
-    # 1. servo_explora moves vertical servo 24 to calibrated physical exploration pulse (480)
+    # 1. servo_explora moves vertical servo 24 gently (1000ms) to calibrated physical pulse (480)
     t800.ejecutar_comando("servo_explora")
-    fake_servo.assert_called_once_with(24, 480, 650)
+    fake_servo.assert_called_with(24, 480, 1000)
+
+    # Smooth pan scaling: center->left (250 pulses) uses 1100ms; left->right (500 pulses) uses 1800ms
+    t800._current_pan_pulse = 500
+    t800.ejecutar_comando("servo_izquierda")
+    fake_servo.assert_called_with(23, 750, 1100)
+    t800.ejecutar_comando("servo_derecha")
+    fake_servo.assert_called_with(23, 250, 1800)
 
     # 2. First vel command enables gait_manager once and starts walking with int gear
     t800.ejecutar_comando("vel 0.8 0.0 0.5", now=10.0)

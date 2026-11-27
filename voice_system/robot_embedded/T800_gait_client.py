@@ -125,6 +125,7 @@ class VelWatchdog:
 
 
 vel_watchdog = VelWatchdog()
+_current_pan_pulse = 500
 
 
 def _log_info(msg, *args):
@@ -155,7 +156,8 @@ def detener_marcha_segura(motivo=""):
 
 
 def mover_camara(direccion_camara):
-    """Mueve el servo horizontal 23 de la cámara."""
+    """Mueve suavemente el servo horizontal 23 (duración proporcional al recorrido para cuidar el cable USB)."""
+    global _current_pan_pulse
     posicion = {
         "servo_derecha": 250,
         "servo_centro": 500,
@@ -163,15 +165,18 @@ def mover_camara(direccion_camara):
     }.get(direccion_camara.lower())
 
     if posicion is not None:
-        setServoPulse(23, posicion, 750)
-        sleep(0.75)
-        _log_info(f"📸 Cámara movida a {direccion_camara.upper()} ({posicion})")
+        delta = abs(posicion - _current_pan_pulse)
+        duracion_ms = 1800 if delta >= 400 else 1100
+        setServoPulse(23, posicion, duracion_ms)
+        _current_pan_pulse = posicion
+        sleep(duracion_ms / 1000.0)
+        _log_info(f"📸 Cámara movida suavemente a {direccion_camara.upper()} ({posicion}, {duracion_ms}ms)")
     else:
         _log_warn(f"⚠️ Comando de cámara no reconocido: {direccion_camara}")
 
 
 def inclinar_cabeza(inclinacion):
-    """Controla el servo vertical 24 de la cabeza (incluye `servo_explora` calibrado al físico, pulso 480)."""
+    """Controla suavemente el servo vertical 24 de la cabeza (incluye `servo_explora` calibrado al físico, pulso 480)."""
     pulso = {
         "servo_arriba": 630,
         "servo_frente": 500,
@@ -180,9 +185,9 @@ def inclinar_cabeza(inclinacion):
     }.get(inclinacion.lower())
 
     if pulso is not None:
-        setServoPulse(24, pulso, 650)
-        sleep(0.65)
-        _log_info(f"↕️ Cuello vertical a {inclinacion.upper()} ({pulso})")
+        setServoPulse(24, pulso, 1000)
+        sleep(1.0)
+        _log_info(f"↕️ Cuello vertical suave a {inclinacion.upper()} ({pulso}, 1000ms)")
     else:
         _log_warn(f"⚠️ Comando de inclinación no reconocido: {inclinacion}")
 
