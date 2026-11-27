@@ -20,9 +20,10 @@ import os
 import threading
 import time
 import urllib.request
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Deque, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -185,6 +186,7 @@ class DepthPerceptionBridge:
         lazy_load: bool = True,
         model_path: Optional[Path] = None,
         ort_threads: int = 4,
+        median_window: int = 3,
     ) -> None:
         if backend not in BACKEND_SPECS:
             raise ValueError(f"Unsupported depth backend '{backend}'. Choose from {list(BACKEND_SPECS)}")
@@ -200,18 +202,21 @@ class DepthPerceptionBridge:
         self.floor_margin_ratio = float(floor_margin_ratio)
         self.model_path = Path(model_path) if model_path is not None else None
         self.ort_threads = int(ort_threads)
+        self.median_window = max(1, int(median_window))
 
         self._session = None
         self._input_name: str = ""
         self._prev_sectors: Optional[np.ndarray] = None
+        self._sector_history: Deque[np.ndarray] = deque(maxlen=self.median_window)
         self._floor_profile_cache: dict[int, np.ndarray] = {}
 
         if not lazy_load:
             self._ensure_session()
 
     def reset(self) -> None:
-        """Reset temporal IIR filter state (call at start of each episode/exploration)."""
+        """Reset temporal median & IIR filter state (call at start of each episode/exploration)."""
         self._prev_sectors = None
+        self._sector_history.clear()
 
     def _ensure_session(self) -> None:
         if self._session is not None:
@@ -307,8 +312,20 @@ class DepthPerceptionBridge:
 
         if apply_floor_mask:
             floor_profile = self._get_expected_floor_depth(h)[:, None]
-            is_floor = work >= (self.floor_margin_ratio * floor_profile)
+            # Unobstructed flat floor tracks `floor_profile` within [floor_margin_ratio, 1.32].
+            # When a flat/featureless vertical wall fills the foreground (fp <= 0.95m), relative
+            # monocular models shift its depth slightly beyond the floor plane (e.g. 0.70..1.25m);
+            # flagging foreground pixels > 1.32*fp prevents erasing flat walls as "floor".
+            fg_wall_occluded = (
+                (floor_profile <= 0.95)
+                & (work > 1.32 * floor_profile)
+                & (work < self.max_range_m * 0.98)
+            )
+            is_floor = (work >= (self.floor_margin_ratio * floor_profile)) & (~fg_wall_occluded)
             work[is_floor] = self.max_range_m
+            if np.any(fg_wall_occluded):
+                fp_2d = np.broadcast_to(floor_profile, work.shape)
+                work[fg_wall_occluded] = np.minimum(work[fg_wall_occluded], fp_2d[fg_wall_occluded])
 
         y0 = int(h * 0.22)
         y1 = int(h * 0.56)
@@ -331,13 +348,40 @@ class DepthPerceptionBridge:
                     dist_m = float(np.percentile(patch, 10))
                 sectors[band_idx * 8 + s] = float(np.clip(dist_m / self.max_range_m, 0.0, 1.0))
 
+        # 3-frame temporal median spike rejection (eliminates isolated 1-frame stride/floor glitches
+        # once buffer is full while keeping fast 2-frame detection of real obstacles)
+        self._sector_history.append(sectors.copy())
+        if self.median_window >= 3 and len(self._sector_history) == self.median_window:
+            filtered = np.median(np.stack(self._sector_history, axis=0), axis=0).astype(np.float32)
+        else:
+            filtered = sectors
+
         # Temporal IIR smoothing (ORION anti-flicker filter)
         if self._prev_sectors is None:
-            smoothed = sectors
+            smoothed = filtered
         else:
-            smoothed = self.iir_alpha * sectors + (1.0 - self.iir_alpha) * self._prev_sectors
+            smoothed = self.iir_alpha * filtered + (1.0 - self.iir_alpha) * self._prev_sectors
         self._prev_sectors = smoothed.copy()
         return smoothed.astype(np.float32)
+
+    def estimate_static_clearance(self, rgb_uint8: np.ndarray) -> float:
+        """
+        Stateless frontal clearance measurement (meters) for humanoid HEAD_SCAN sweeps.
+        Does not mutate temporal median/IIR filter state.
+        """
+        depth_m = self.estimate_depth_map(rgb_uint8)
+        saved_prev = None if self._prev_sectors is None else self._prev_sectors.copy()
+        saved_hist = list(self._sector_history)
+        try:
+            self._prev_sectors = None
+            self._sector_history.clear()
+            sectors = self.extract_16_sectors(depth_m, apply_floor_mask=True)
+            r = np.minimum(sectors[0:8], sectors[8:16]) * self.max_range_m
+            return float(np.mean(r[2:6]))
+        finally:
+            self._prev_sectors = saved_prev
+            self._sector_history.clear()
+            self._sector_history.extend(saved_hist)
 
     def process_frame(self, rgb_uint8: np.ndarray) -> DepthSectorResult:
         """Full end-to-end RGB -> calibrated depth -> floor mask -> IIR -> 16 sectors."""

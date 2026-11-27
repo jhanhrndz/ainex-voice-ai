@@ -43,11 +43,54 @@ def test_standalone_explore_controller_tcp_command():
     blocked = np.ones(16, dtype=np.float32)
     blocked[2:5] = 0.25  # 0.50m center-right
     blocked[10:13] = 0.25
-    cmd_obs = ctrl.compute_command(blocked)
+    cmd_obs = ctrl.compute_command(blocked, now_s=1.0)
     assert cmd_obs.min_distance_m <= 0.55
+    assert cmd_obs.state == "PIVOT"
     assert 5.0 < cmd_obs.rotation_deg <= 16.5
-    cmd_obs2 = ctrl.compute_command(blocked)
+    cmd_obs2 = ctrl.compute_command(blocked, now_s=1.2)
     assert cmd_obs2.rotation_deg > 9.0
+
+
+def test_explore_fsm_cruise_anti_oscillation_and_head_scan():
+    """Verify CRUISE straightness, flat-wall turn lock (no left<->right flipping), early clear exit, and HEAD_SCAN."""
+    ctrl = ExploreSim2RealController(require_policy=False, clear_confirm_s=0.45, stuck_scan_timeout_s=4.0)
+
+    # 1. CRUISE in open corridor -> straight walking (|cmd_w| <= 0.18)
+    clear = np.ones(16, dtype=np.float32)
+    c0 = ctrl.compute_command(clear, now_s=0.0)
+    assert c0.state == "CRUISE"
+    assert c0.cmd[0] >= 0.70 and abs(c0.cmd[2]) <= 0.18
+
+    # 2. Symmetric flat wall at 0.76m (where right slightly beats left on frame 1, then left slightly beats right)
+    wall_a = np.full(16, 0.38, dtype=np.float32)  # 0.76m
+    wall_a[4:8] = 0.40  # left slightly clearer -> should lock LEFT (+1)
+    ctrl.compute_command(wall_a, now_s=1.0)  # confirm frame 1
+    e1 = ctrl.compute_command(wall_a, now_s=1.2)  # confirm frame 2 -> enters PIVOT/EVADE LEFT
+    assert e1.state == "PIVOT"
+    assert e1.cmd[2] > 0.3 and e1.cmd[0] < 0.0  # pivots without sprinting into wall!
+
+    # Flip sensor noise so right looks slightly clearer -> direction MUST STAY LOCKED LEFT (+1)!
+    wall_b = np.full(16, 0.38, dtype=np.float32)
+    wall_b[0:4] = 0.42
+    e2 = ctrl.compute_command(wall_b, now_s=2.0)
+    assert e2.cmd[2] > 0.3, f"Turn direction oscillated against flat wall: {e2.cmd}"
+    assert not e2.needs_head_scan
+
+    # 3. After >4.0s still blocked -> requests HEAD_SCAN
+    e_stuck = ctrl.compute_command(wall_b, now_s=5.5)
+    assert e_stuck.needs_head_scan and e_stuck.state == "HEAD_SCAN"
+
+    # 4. Apply HEAD_SCAN result favoring RIGHT -> switches cleanly to RIGHT (-1) pivot
+    chosen = ctrl.apply_head_scan_result(left_clearance_m=0.65, right_clearance_m=1.60, now_s=9.0, pivot_duration_s=1.5)
+    assert chosen == -1.0
+    e_after = ctrl.compute_command(wall_b, now_s=9.2)
+    assert e_after.cmd[2] < -0.4
+
+    # 5. Once forced pivot finishes and corridor is clear for >=0.45s -> immediately exits back to CRUISE
+    ctrl.compute_command(clear, now_s=10.6)
+    c_exit = ctrl.compute_command(clear, now_s=11.2)
+    assert c_exit.state == "CRUISE"
+    assert abs(c_exit.cmd[2]) <= 0.18
 
 
 def test_voice_server_continuous_vel_and_watchdog():

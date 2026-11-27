@@ -124,10 +124,69 @@ def hilo_procesamiento_voz():
 
         procesar_audio_capturado(audio_bytes)
 
+def _espera_interrumpible(duracion_s):
+    """Espera duracion_s en tramos cortos, saliendo inmediatamente si se ordena parar."""
+    fin = time.monotonic() + max(0.0, float(duracion_s))
+    while time.monotonic() < fin:
+        if not modo_exploracion_evento.is_set() or detener_evento.is_set():
+            return False
+        time.sleep(min(0.05, max(0.0, fin - time.monotonic())))
+    return True
+
+
+def _ejecutar_escaneo_cabeza(reader, depth_bridge, explore_ctrl):
+    """
+    Escaneo humanoide pausado (~3.5 s) con el servo 23 (izquierda -> derecha -> centro)
+    para encontrar la salida más abierta cuando el frente lleva >4 s bloqueado.
+    """
+    print("👀 [EXPLORA RL] Obstáculo persistente (>4s): escaneando izquierda y derecha...")
+    robot_client.enviar_comando("parar")
+    if not _espera_interrumpible(0.35):
+        return False
+
+    def _medir_despeje():
+        lecturas = []
+        for _ in range(2):
+            rgb, _ = reader.get_latest_frame()
+            if rgb is not None:
+                lecturas.append(depth_bridge.estimate_static_clearance(rgb))
+            if not _espera_interrumpible(0.15):
+                return None
+        return float(sum(lecturas) / len(lecturas)) if lecturas else 0.5
+
+    # 1. Mirar a la izquierda (mover_camara ya espera 0.70s + margen de estabilización)
+    robot_client.mover_camara("izquierda")
+    if not _espera_interrumpible(0.25):
+        return False
+    left_clear = _medir_despeje()
+    if left_clear is None:
+        return False
+
+    # 2. Mirar a la derecha (recorrido completo de 500 pulsos -> espera extra para evitar motion blur)
+    robot_client.mover_camara("derecha")
+    if not _espera_interrumpible(0.60):
+        return False
+    right_clear = _medir_despeje()
+    if right_clear is None:
+        return False
+
+    # 3. Volver al centro manteniendo inclinación de exploración (-17°)
+    robot_client.mover_camara("centro")
+    robot_client.inclinar_camara("explora")
+    if not _espera_interrumpible(0.20):
+        return False
+
+    depth_bridge.reset()
+    chosen = explore_ctrl.apply_head_scan_result(left_clear, right_clear)
+    lado = "IZQUIERDA" if chosen > 0 else "DERECHA"
+    print(f"🧭 [ESCANEO CABEZA] Izq={left_clear:.2f}m | Der={right_clear:.2f}m → Salida elegida: {lado}")
+    return True
+
+
 def hilo_exploracion():
     """
-    Exploración autónoma Sim-to-Real a 10 Hz mediante visión monocular (ORION + ONNX)
-    y política Residual VFH + PPO. Sin dependencia ni fallback a Ollama VLM.
+    Exploración autónoma Sim-to-Real mediante visión monocular (ONNX + mediana 3 frames)
+    y máquina de estados CRUISE -> EVADE -> HEAD_SCAN + Residual PPO. Sin fallback Ollama.
     """
     print(f"🚀 [EXPLORACIÓN RL] Iniciando pipeline Sim-to-Real (DepthBackend='{DEPTH_BACKEND}')...")
     try:
@@ -154,7 +213,7 @@ def hilo_exploracion():
     time.sleep(0.25)  # Esperar a que la cámara estabilice tras el tilt a -17°
 
     try:
-        control_period = 0.10  # 10 Hz
+        control_period = 0.10  # Máximo 10 Hz (se adapta automáticamente a ~4.3 Hz con Depth Anything V2)
         step_log_counter = 0
         while modo_exploracion_evento.is_set() and not detener_evento.is_set():
             t0 = time.perf_counter()
@@ -165,12 +224,18 @@ def hilo_exploracion():
 
             depth_res = depth_bridge.process_frame(rgb)
             ecmd = explore_ctrl.compute_command(depth_res.sectors, deterministic=True)
+
+            if ecmd.needs_head_scan:
+                if not _ejecutar_escaneo_cabeza(reader, depth_bridge, explore_ctrl):
+                    break
+                continue
+
             robot_client.enviar_comando(ecmd.to_tcp_line())
 
             step_log_counter += 1
             if step_log_counter % 10 == 0:
                 print(
-                    f"🧭 [EXPLORA RL] MinDist={ecmd.min_distance_m:.2f}m | "
+                    f"🧭 [EXPLORA RL | {ecmd.state}] MinDist={ecmd.min_distance_m:.2f}m | "
                     f"Depth={depth_res.latency_ms:.0f}ms | Cmd=({ecmd.cmd[0]:+.2f}, {ecmd.cmd[2]:+.2f})"
                 )
 
