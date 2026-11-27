@@ -17,7 +17,7 @@ param(
     [string]$RobotIP = "192.168.149.1",
     [string]$RobotUser = "ubuntu",
     [string]$RemoteDir = "/home/ubuntu/ros_ws/src/ainex_tutorial/scripts/gait_control",
-    [string]$ServiceName = "ainex-gait.service",
+    [string]$ServiceName = "nelson_control.service",
     [switch]$DryRun
 )
 
