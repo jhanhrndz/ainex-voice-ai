@@ -212,7 +212,7 @@ class ExploreSim2RealController:
         v_x_norm = float((cmd[0] + 1.0) * 0.5)
         x_amp = 0.024 * v_x_norm
         y_amp = float(cmd[1]) * 0.005
-        rot_deg = -float(cmd[2]) * 16.0
+        rot_deg = float(cmd[2]) * 16.0
         step_vel = 2.8 + 0.4 * v_x_norm
 
         return ExploreCommand(

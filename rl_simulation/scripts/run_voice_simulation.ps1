@@ -44,7 +44,7 @@ param(
     [switch]$UseRL,
     [switch]$Obstacles,
     [ValidateSet("raycast", "midas_orion", "depth_anything_metric")]
-    [string]$DepthBackend = "midas_orion",
+    [string]$DepthBackend = "depth_anything_metric",
     [switch]$DryRun
 )
 

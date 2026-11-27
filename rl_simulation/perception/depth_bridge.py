@@ -174,14 +174,14 @@ class DepthPerceptionBridge:
 
     def __init__(
         self,
-        backend: str = "midas_orion",
+        backend: str = "depth_anything_metric",
         max_range_m: float = 2.0,
         min_range_m: float = 0.15,
         iir_alpha: float = 0.65,
-        camera_height_m: float = 0.36,
-        camera_tilt_deg: float = -17.0,
+        camera_height_m: float = 0.338,
+        camera_tilt_deg: float = -26.8,
         camera_fovy_deg: float = 60.0,
-        floor_margin_ratio: float = 0.80,
+        floor_margin_ratio: float = 0.84,
         lazy_load: bool = True,
         model_path: Optional[Path] = None,
         ort_threads: int = 4,

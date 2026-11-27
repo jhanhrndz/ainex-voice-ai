@@ -187,7 +187,7 @@ class SimulatedGaitManager:
         a_stride = (self._x_amplitude * self._stride_gain_ticks_per_m) * scale
         a_lift = self._lift_knee_ticks * scale
         a_arm = float(self._arm_swap) * scale
-        a_yaw = (self._rotation_angle / 0.24) * scale
+        a_yaw = (self._rotation_angle / 0.24) * 0.40 * scale
 
         # Frontal roll sway (phi in [0, pi] -> sway < 0, weight on right foot; phi in [pi, 2pi] -> sway > 0, weight on left)
         sway = -a_roll * math.sin(phi)
@@ -204,9 +204,10 @@ class SimulatedGaitManager:
         arm_l = +a_arm * math.cos(phi)
         arm_r = +a_arm * math.cos(phi)
 
-        # Turning yaw modulation
-        yaw_l = -a_yaw * math.sin(phi)
-        yaw_r = -a_yaw * math.sin(phi)
+        # Turning yaw modulation (anti-phase cosine: swing foot pre-rotates in air while stance foot pivots torso;
+        # +rotation_angle turns LEFT / +yaw, -rotation_angle turns RIGHT / -yaw, matching Hiwonder GaitManager)
+        yaw_l = +a_yaw * math.cos(phi)
+        yaw_r = -a_yaw * math.cos(phi)
 
         # 4. Construct pulse dictionary relative to base posture
         offsets: Dict[int, float] = {

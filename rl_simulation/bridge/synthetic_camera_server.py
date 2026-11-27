@@ -237,6 +237,9 @@ class SyntheticCameraServer:
                 with self.lock:
                     render_data.qpos[:] = self.data.qpos[:]
                     render_data.qvel[:] = self.data.qvel[:]
+                    if self.model.nmocap > 0:
+                        render_data.mocap_pos[:] = self.data.mocap_pos[:]
+                        render_data.mocap_quat[:] = self.data.mocap_quat[:]
                     render_data.time = self.data.time
                     mujoco.mj_forward(self.model, render_data)
 

@@ -479,15 +479,15 @@ class AiNexNavigationEnv(gym.Env):
         # 1. High-Level Velocity Commands -> Low-Level Gait Manager Modulation
         v_x_norm = float((cmd[0] + 1.0) * 0.5)
         if self.task_mode == "explore_sim2real":
-            # Real-robot natural envelope matching Nelson's GaitManager (x_amp ~20mm, rot <= 16 deg, vel ~3.0)
+            # Real-robot natural envelope matching Nelson's GaitManager (+rot = LEFT, -rot = RIGHT)
             x_amp = 0.024 * v_x_norm
             y_amp = float(cmd[1]) * 0.005
-            rot_deg = -float(cmd[2]) * 16.0
+            rot_deg = float(cmd[2]) * 16.0
             step_vel = 2.8 + 0.4 * v_x_norm  # 2.8 to 3.2
         else:
             x_amp = 0.028 * v_x_norm
             y_amp = float(cmd[1]) * 0.008
-            rot_deg = -float(cmd[2]) * 25.0
+            rot_deg = float(cmd[2]) * 22.0
             step_vel = 2.8 + 0.7 * v_x_norm  # 2.8 to 3.5
 
         self.gait_manager.move(

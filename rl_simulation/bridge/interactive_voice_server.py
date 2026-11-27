@@ -57,6 +57,20 @@ logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(asctime)s %(me
 
 ALLOWED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}
 
+# Natural walking upper-body posture (nelson_empirical profile, matching explore_sim2real training)
+NATURAL_WALK_ARM_PULSES: Dict[int, float] = {
+    13: 840.0,
+    14: 160.0,
+    15: 790.0,
+    16: 210.0,
+    17: 570.0,
+    18: 430.0,
+    19: 300.0,
+    20: 700.0,
+    21: 500.0,
+    22: 500.0,
+}
+
 # Official kinematics aliases matching T800_gait_client.py
 FACTORY_ALIASES: Dict[str, str] = {
     "saluda": "greet",
@@ -162,7 +176,7 @@ class InteractiveVoiceSimulationServer:
         self._robot_status: str = "STANDBY"  # "STANDBY", "WALKING", "ACTION", "STOPPED"
         self._current_command: str = ""
 
-        # Synthetic Camera Server
+        # Synthetic Camera Server (12 FPS balances 10 Hz RL perception with Whisper/viewer CPU load)
         self.camera_server: Optional[Any] = None
         if self.with_camera:
             from rl_simulation.bridge.synthetic_camera_server import SyntheticCameraServer
@@ -171,6 +185,7 @@ class InteractiveVoiceSimulationServer:
                 data=self._data,
                 host=self.host,
                 port=self.camera_port,
+                fps=12,
                 lock=self._lock,
             )
         self._head_pulses: Dict[int, int] = {23: 500, 24: 500}
@@ -184,6 +199,7 @@ class InteractiveVoiceSimulationServer:
         self._schedule_step_idx: int = 0
         self._walking_timer: float = 0.0
         self._vel_watchdog_timer: float = 0.0
+        self._vel_mode_active: bool = False
 
         # Unified 3-Task RL Controller (Tasks 1, 2, 3) when use_rl=True
         self._rl_controller: Optional[Any] = None
@@ -304,6 +320,29 @@ class InteractiveVoiceSimulationServer:
                 self._model, self._data, base_pulses, set_qpos=True, set_ctrl=True
             )
             align_feet_to_floor(self._model, self._data)
+
+            # In obstacle arenas, keep a clear 1.05m starting corridor ahead of Nelson
+            # instead of spawning 41cm from the static XML shoes, and hide the goal sphere.
+            interactive_obstacle_layout = {
+                "obs_human_foot_left": [1.10, 0.22, 0.04],
+                "obs_human_foot_right": [1.10, -0.02, 0.04],
+                "obs_chair": [1.35, -0.75, 0.0],
+                "obs_table": [1.85, 0.55, 0.0],
+                "obs_box": [1.90, -0.30, 0.07],
+                "obs_bin": [2.20, 0.35, 0.13],
+                "nav_target": [10.0, 10.0, -5.0],
+            }
+            repositioned = False
+            for body_name, pos in interactive_obstacle_layout.items():
+                bid = mujoco.mj_name2id(self._model, mujoco.mjtObj.mjOBJ_BODY, body_name)
+                if bid >= 0:
+                    mid = int(self._model.body_mocapid[bid])
+                    if mid >= 0:
+                        self._data.mocap_pos[mid] = pos
+                        repositioned = True
+            if repositioned:
+                mujoco.mj_forward(self._model, self._data)
+
             self._servo_model.adapter = base_adap
             self._servo_model.reset_from_data(self._data)
             self._current_target_pulses = {
@@ -314,6 +353,8 @@ class InteractiveVoiceSimulationServer:
             self._active_schedule = None
             self._schedule_step_idx = 0
             self._walking_timer = 0.0
+            self._vel_watchdog_timer = 0.0
+            self._vel_mode_active = False
             self._update_diagnostics_locked()
 
     def _update_diagnostics_locked(self) -> None:
@@ -399,6 +440,12 @@ class InteractiveVoiceSimulationServer:
             self._current_command = raw_cmd
             logger.info("Camera vertical tilt set to DOWN (pulse=350)")
             return True
+        elif cmd == "servo_explora":
+            self._head_pulses[24] = 430
+            self._target_head_pulses[24] = 430.0
+            self._current_command = raw_cmd
+            logger.info("Camera vertical tilt set to EXPLORE (-17 deg, pulse=430)")
+            return True
         elif cmd in ("parar", "stop", "detener"):
             logger.info("Stop command received: halting motion and stabilizing")
             self._gait_manager.stop()
@@ -407,6 +454,7 @@ class InteractiveVoiceSimulationServer:
             self._schedule_step_idx = 0
             self._walking_timer = 0.0
             self._vel_watchdog_timer = 0.0
+            self._vel_mode_active = False
             self._rl_use_loco_for_walk = False
             self._robot_status = "STOPPED"
             self._current_command = raw_cmd
@@ -432,10 +480,11 @@ class InteractiveVoiceSimulationServer:
                 v_x_norm = (a_vx + 1.0) * 0.5
                 x_amp = 0.024 * v_x_norm
                 y_amp = a_vy * 0.005
-                rot_deg = -a_w * 16.0
+                rot_deg = a_w * 16.0  # +a_w = LEFT (+yaw), -a_w = RIGHT (-yaw)
                 step_vel = 2.8 + 0.4 * v_x_norm
                 self._active_schedule = None
                 self._rl_use_loco_for_walk = False
+                self._vel_mode_active = True
                 self._active_profile = "nelson_empirical"
                 self._servo_model.adapter = self._adapter_nelson
                 self._gait_manager.enable()
@@ -446,7 +495,7 @@ class InteractiveVoiceSimulationServer:
                     rotation_angle=rot_deg,
                 )
                 self._walking_timer = 0.0
-                self._vel_watchdog_timer = 0.65
+                self._vel_watchdog_timer = 1.8
                 self._robot_status = "WALKING"
                 self._current_command = raw_cmd
                 return True
@@ -466,6 +515,7 @@ class InteractiveVoiceSimulationServer:
             self._active_schedule = None
             self._walking_timer = 0.0
             self._vel_watchdog_timer = 0.0
+            self._vel_mode_active = False
             self._rl_explore_accum_s = 0.10  # trigger immediate first 10 Hz decision
             self._active_profile = "nelson_empirical"
             self._servo_model.adapter = self._adapter_nelson
@@ -479,23 +529,31 @@ class InteractiveVoiceSimulationServer:
             self._current_command = raw_cmd
             return True
         elif cmd == "adelante":
-            logger.info("Locomotion forward commanded (duration=3.0s, rl=%s)", bool(self._rl_controller and self._rl_controller.has_locomotion_policy))
+            logger.info("Locomotion forward commanded (duration=3.0s)")
             self._active_schedule = None
             self._vel_watchdog_timer = 0.0
-            if self._rl_controller is not None and self._rl_controller.has_locomotion_policy:
-                self._rl_controller.reset_locomotion()
-                self._rl_step_accum_s = 0.02
-                self._rl_use_loco_for_walk = True
-                self._active_profile = "nelson_empirical"
-                self._servo_model.adapter = self._adapter_nelson
-                self._gait_manager.enable()
-                self._gait_manager.move(step_velocity=3.0, x_amplitude=0.02, y_amplitude=0, rotation_angle=0)
-            else:
-                self._rl_use_loco_for_walk = False
-                self._active_profile = "hiwonder_urdf_raw"
-                self._servo_model.adapter = self._adapter_raw
-                self._gait_manager.enable()
-                self._gait_manager.move(step_velocity=3, x_amplitude=0.02, y_amplitude=0, rotation_angle=0)
+            self._vel_mode_active = False
+            self._rl_use_loco_for_walk = False
+            self._active_profile = "hiwonder_urdf_raw"
+            self._servo_model.adapter = self._adapter_raw
+            self._gait_manager.enable()
+            self._gait_manager.move(step_velocity=3, x_amplitude=0.02, y_amplitude=0, rotation_angle=0)
+            self._walking_timer = 3.0
+            self._robot_status = "WALKING"
+            self._current_command = raw_cmd
+            return True
+        elif cmd == "adelante_rl" and self._rl_controller is not None and self._rl_controller.has_locomotion_policy:
+            logger.info("[RL Task 1] Experimental RL forward locomotion commanded (duration=3.0s)")
+            self._active_schedule = None
+            self._vel_watchdog_timer = 0.0
+            self._vel_mode_active = False
+            self._rl_controller.reset_locomotion()
+            self._rl_step_accum_s = 0.02
+            self._rl_use_loco_for_walk = True
+            self._active_profile = "nelson_empirical"
+            self._servo_model.adapter = self._adapter_nelson
+            self._gait_manager.enable()
+            self._gait_manager.move(step_velocity=3.0, x_amplitude=0.02, y_amplitude=0, rotation_angle=0)
             self._walking_timer = 3.0
             self._robot_status = "WALKING"
             self._current_command = raw_cmd
@@ -509,6 +567,7 @@ class InteractiveVoiceSimulationServer:
             self._active_schedule = None
             self._walking_timer = 0.0
             self._vel_watchdog_timer = 0.0
+            self._vel_mode_active = False
             self._rl_step_accum_s = 0.02
             self._active_profile = "nelson_empirical"
             self._servo_model.adapter = self._adapter_nelson
@@ -518,6 +577,9 @@ class InteractiveVoiceSimulationServer:
         elif cmd == "atras":
             logger.info("Locomotion backward commanded (duration=3.0s)")
             self._active_schedule = None
+            self._vel_watchdog_timer = 0.0
+            self._vel_mode_active = False
+            self._rl_use_loco_for_walk = False
             self._active_profile = "hiwonder_urdf_raw"
             self._servo_model.adapter = self._adapter_raw
             self._gait_manager.enable()
@@ -529,10 +591,13 @@ class InteractiveVoiceSimulationServer:
         elif cmd == "izquierda":
             logger.info("Locomotion turn left commanded (duration=3.0s)")
             self._active_schedule = None
+            self._vel_watchdog_timer = 0.0
+            self._vel_mode_active = False
+            self._rl_use_loco_for_walk = False
             self._active_profile = "hiwonder_urdf_raw"
             self._servo_model.adapter = self._adapter_raw
             self._gait_manager.enable()
-            self._gait_manager.move(step_velocity=3, x_amplitude=0.02, y_amplitude=0, rotation_angle=8)
+            self._gait_manager.move(step_velocity=3, x_amplitude=0.02, y_amplitude=0, rotation_angle=10)
             self._walking_timer = 3.0
             self._robot_status = "WALKING"
             self._current_command = raw_cmd
@@ -540,10 +605,13 @@ class InteractiveVoiceSimulationServer:
         elif cmd == "derecha":
             logger.info("Locomotion turn right commanded (duration=3.0s)")
             self._active_schedule = None
+            self._vel_watchdog_timer = 0.0
+            self._vel_mode_active = False
+            self._rl_use_loco_for_walk = False
             self._active_profile = "hiwonder_urdf_raw"
             self._servo_model.adapter = self._adapter_raw
             self._gait_manager.enable()
-            self._gait_manager.move(step_velocity=3, x_amplitude=0.02, y_amplitude=0, rotation_angle=-8)
+            self._gait_manager.move(step_velocity=3, x_amplitude=0.02, y_amplitude=0, rotation_angle=-10)
             self._walking_timer = 3.0
             self._robot_status = "WALKING"
             self._current_command = raw_cmd
@@ -738,6 +806,14 @@ class InteractiveVoiceSimulationServer:
                         self._servo_model.command_pulses(pulses)
                 else:
                     pulses = self._gait_manager.step(self.dt)
+                    if self._vel_mode_active:
+                        phi = self._gait_manager._phase
+                        arm_scale = min(1.2, max(0.0, abs(self._gait_manager._x_amplitude) / 0.020))
+                        arm_swing = 20.0 * arm_scale * math.cos(phi)
+                        for sid, val in NATURAL_WALK_ARM_PULSES.items():
+                            pulses[sid] = float(val)
+                        pulses[13] = float(NATURAL_WALK_ARM_PULSES[13] - arm_swing)
+                        pulses[14] = float(NATURAL_WALK_ARM_PULSES[14] - arm_swing)
                     pulses[23] = float(self._current_head_pulses[23])
                     pulses[24] = float(self._current_head_pulses[24])
                     self._current_target_pulses = pulses
@@ -752,6 +828,7 @@ class InteractiveVoiceSimulationServer:
                 if not self._gait_manager.is_walking:
                     self._robot_status = "STANDBY"
                     self._rl_use_loco_for_walk = False
+                    self._vel_mode_active = False
 
             else:
                 # STANDBY or STOPPED: hold current target pose overlaid with head servos

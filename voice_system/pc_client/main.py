@@ -142,14 +142,16 @@ def hilo_exploracion():
         modo_exploracion_evento.clear()
         return
 
-    # Inclinar cámara ligeramente hacia abajo para observar obstáculos altos y de piso simultáneamente
+    # Inclinar cámara exactamente a -17° (pulse=430, 'servo_explora') para alinear
+    # el enmascaramiento de piso de DepthPerceptionBridge con el entrenamiento Sim-to-Real
     robot_client.mover_camara("centro")
-    robot_client.inclinar_camara("abajo")
+    robot_client.inclinar_camara("explora")
     depth_bridge.reset()
     explore_ctrl.reset()
 
-    reader = LatestHttpFrameReader(host=DIR_IP, port=CAMERA_PORT, poll_hz=15.0, timeout_s=0.8)
+    reader = LatestHttpFrameReader(host=DIR_IP, port=CAMERA_PORT, poll_hz=12.0, timeout_s=0.8)
     reader.start()
+    time.sleep(0.25)  # Esperar a que la cámara estabilice tras el tilt a -17°
 
     try:
         control_period = 0.10  # 10 Hz
