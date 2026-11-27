@@ -168,3 +168,57 @@ def test_latest_http_frame_reader_lifecycle():
     frame, ts = reader.get_latest_frame()
     assert frame is None and ts == 0.0
     reader.stop()
+
+
+def test_latest_http_frame_reader_mjpeg_stream_fallback():
+    """Verify LatestHttpFrameReader falls back to MJPEG /stream when /snapshot returns 404."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+    import cv2
+
+    img_bgr = np.full((60, 80, 3), (40, 120, 200), dtype=np.uint8)
+    ok, enc = cv2.imencode(".jpg", img_bgr)
+    assert ok
+    jpeg_bytes = enc.tobytes()
+
+    class _MjpegOnlyHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith("/stream"):
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.end_headers()
+                self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg_bytes + b"\r\n")
+                self.wfile.flush()
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, format, *args):
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _MjpegOnlyHandler)
+    port = server.server_address[1]
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        reader = LatestHttpFrameReader(host="127.0.0.1", port=port, poll_hz=5.0, timeout_s=0.8)
+        rgb = reader.fetch_once()
+        assert rgb is not None
+        assert rgb.shape == (60, 80, 3)
+        assert "/stream" in reader.active_endpoint
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_depth_bridge_env_calibration_overrides(monkeypatch):
+    """Verify DEPTH_SCALE_FACTOR, DEPTH_CAMERA_TILT_DEG, and DEPTH_FLOOR_MARGIN env vars apply cleanly."""
+    import math
+
+    monkeypatch.setenv("DEPTH_SCALE_FACTOR", "0.85")
+    monkeypatch.setenv("DEPTH_CAMERA_TILT_DEG", "-24.0")
+    monkeypatch.setenv("DEPTH_FLOOR_MARGIN", "0.77")
+    bridge = DepthPerceptionBridge(backend="depth_anything_metric", lazy_load=True)
+    assert bridge.depth_scale_factor == pytest.approx(0.85)
+    assert bridge.camera_tilt_rad == pytest.approx(math.radians(-24.0))
+    assert bridge.floor_margin_ratio == pytest.approx(0.77)

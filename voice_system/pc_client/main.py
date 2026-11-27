@@ -31,10 +31,13 @@ if _PROJECT_ROOT not in sys.path:
 
 from config.settings import (
     CAMERA_PORT,
+    CAMERA_TOPIC,
     DEPTH_BACKEND,
     DIR_IP,
     MAX_ANTIGUEDAD_SEGMENTO_SEG,
+    MAX_FRAME_AGE_S,
     NOMBRE_ROBOT,
+    ROBOT_BACKEND,
     TIEMPO_INACTIVIDAD_MAX,
 )
 from config.intents import COMANDO_SOCKET
@@ -155,9 +158,12 @@ def _ejecutar_escaneo_cabeza(reader, depth_bridge, explore_ctrl):
                 return None
         return float(sum(lecturas) / len(lecturas)) if lecturas else 0.5
 
+    extra_fisico_izq = 0.15 if ROBOT_BACKEND == "physical" else 0.0
+    extra_fisico_der = 0.10 if ROBOT_BACKEND == "physical" else 0.0
+
     # 1. Mirar a la izquierda (mover_camara ya espera 0.70s + margen de estabilización)
     robot_client.mover_camara("izquierda")
-    if not _espera_interrumpible(0.25):
+    if not _espera_interrumpible(0.25 + extra_fisico_izq):
         return False
     left_clear = _medir_despeje()
     if left_clear is None:
@@ -165,7 +171,7 @@ def _ejecutar_escaneo_cabeza(reader, depth_bridge, explore_ctrl):
 
     # 2. Mirar a la derecha (recorrido completo de 500 pulsos -> espera extra para evitar motion blur)
     robot_client.mover_camara("derecha")
-    if not _espera_interrumpible(0.60):
+    if not _espera_interrumpible(0.60 + extra_fisico_der):
         return False
     right_clear = _medir_despeje()
     if right_clear is None:
@@ -211,7 +217,13 @@ def hilo_exploracion():
     depth_bridge.reset()
     explore_ctrl.reset()
 
-    reader = LatestHttpFrameReader(host=DIR_IP, port=CAMERA_PORT, poll_hz=12.0, timeout_s=0.8)
+    reader = LatestHttpFrameReader(
+        host=DIR_IP,
+        port=CAMERA_PORT,
+        poll_hz=12.0,
+        timeout_s=0.8,
+        camera_topic=CAMERA_TOPIC,
+    )
     reader.start()
     time.sleep(0.25)  # Esperar a que la cámara estabilice tras el tilt a -17°
 
@@ -219,12 +231,26 @@ def hilo_exploracion():
         control_period = 0.14  # Máximo ~7 Hz (deja margen de CPU para Whisper con midas_orion)
         step_log_counter = 0
         en_pausa_yield = False
+        en_pausa_camara = False
         while modo_exploracion_evento.is_set() and not detener_evento.is_set():
             t0 = time.perf_counter()
-            rgb, _ = reader.get_latest_frame()
-            if rgb is None:
-                time.sleep(0.05)
+            rgb, ts = reader.get_latest_frame()
+            frame_age_s = (t0 - ts) if (rgb is not None and ts > 0.0) else float("inf")
+            if rgb is None or frame_age_s > MAX_FRAME_AGE_S:
+                if not en_pausa_camara:
+                    print(
+                        f"⚠️ [EXPLORA RL] Cámara sin frames frescos (>{MAX_FRAME_AGE_S:.1f}s) "
+                        "→ parada preventiva hasta recuperar video..."
+                    )
+                    robot_client.enviar_comando("parar")
+                    depth_bridge.reset()
+                    en_pausa_camara = True
+                    en_pausa_yield = False
+                time.sleep(0.08)
                 continue
+            if en_pausa_camara:
+                print("✅ [EXPLORA RL] Video recuperado; reanudando exploración.")
+                en_pausa_camara = False
 
             depth_res = depth_bridge.process_frame(rgb)
             ecmd = explore_ctrl.compute_command(depth_res.sectors, deterministic=True)

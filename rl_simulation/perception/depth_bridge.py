@@ -96,16 +96,21 @@ class LatestHttpFrameReader:
         port: int = 8080,
         poll_hz: float = 20.0,
         timeout_s: float = 0.8,
+        camera_topic: Optional[str] = None,
     ) -> None:
         self.host = host
         self.port = int(port)
         self.poll_period = 1.0 / max(1.0, float(poll_hz))
         self.timeout_s = float(timeout_s)
+        self.camera_topic = camera_topic or os.environ.get("CAMERA_TOPIC", "/camera/image_raw")
         self._urls = (
-            f"http://{self.host}:{self.port}/snapshot?topic=/camera/image_raw",
+            f"http://{self.host}:{self.port}/snapshot?topic={self.camera_topic}",
             f"http://{self.host}:{self.port}/snapshot",
+            f"http://{self.host}:{self.port}/snapshot.jpg",
         )
+        self._stream_url = f"http://{self.host}:{self.port}/stream?topic={self.camera_topic}"
         self._active_url_idx = 0
+        self.active_endpoint: str = self._urls[0]
         self._lock = threading.Lock()
         self._latest_rgb: Optional[np.ndarray] = None
         self._latest_ts: float = 0.0
@@ -134,8 +139,36 @@ class LatestHttpFrameReader:
                 return None, 0.0
             return self._latest_rgb.copy(), self._latest_ts
 
+    def _fetch_from_mjpeg_stream(self) -> Optional[np.ndarray]:
+        """Fallback: extract a single JPEG frame directly from ROS web_video_server MJPEG /stream."""
+        try:
+            req = urllib.request.Request(
+                self._stream_url,
+                headers={"User-Agent": "AiNexDepthBridge/1.0", "Accept": "image/jpeg"},
+            )
+            with urllib.request.urlopen(req, timeout=self.timeout_s) as stream:
+                buf = b""
+                deadline = time.perf_counter() + self.timeout_s
+                while time.perf_counter() < deadline:
+                    chunk = stream.read(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    a = buf.find(b"\xff\xd8")
+                    b = buf.find(b"\xff\xd9", a + 2) if a != -1 else -1
+                    if a != -1 and b != -1:
+                        arr = np.frombuffer(buf[a : b + 2], dtype=np.uint8)
+                        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                        if bgr is not None and bgr.size > 0:
+                            self.active_endpoint = self._stream_url
+                            return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                        buf = buf[b + 2 :]
+        except Exception:
+            pass
+        return None
+
     def fetch_once(self) -> Optional[np.ndarray]:
-        """Synchronously fetch one RGB uint8 frame from the HTTP camera server."""
+        """Synchronously fetch one RGB uint8 frame from snapshot endpoints, falling back to MJPEG /stream."""
         for offset in range(len(self._urls)):
             idx = (self._active_url_idx + offset) % len(self._urls)
             url = self._urls[idx]
@@ -149,10 +182,11 @@ class LatestHttpFrameReader:
                             bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
                             if bgr is not None and bgr.size > 0:
                                 self._active_url_idx = idx
+                                self.active_endpoint = url
                                 return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             except Exception:
                 continue
-        return None
+        return self._fetch_from_mjpeg_stream()
 
     def _poll_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -215,13 +249,17 @@ class DepthPerceptionBridge:
         self.min_range_m = float(min_range_m)
         self.iir_alpha = float(np.clip(iir_alpha, 0.05, 1.0))
         self.camera_height_m = float(camera_height_m)
-        self.camera_tilt_rad = math.radians(float(camera_tilt_deg))
+        env_tilt = os.environ.get("DEPTH_CAMERA_TILT_DEG")
+        eff_tilt_deg = float(env_tilt) if env_tilt not in (None, "") else float(camera_tilt_deg)
+        self.camera_tilt_rad = math.radians(eff_tilt_deg)
         self.camera_fovy_rad = math.radians(float(camera_fovy_deg))
-        self.floor_margin_ratio = (
-            float(floor_margin_ratio)
-            if floor_margin_ratio is not None
-            else float(self.spec.get("default_floor_margin", 0.84))
-        )
+        env_margin = os.environ.get("DEPTH_FLOOR_MARGIN")
+        if floor_margin_ratio is not None:
+            self.floor_margin_ratio = float(floor_margin_ratio)
+        elif env_margin not in (None, ""):
+            self.floor_margin_ratio = float(env_margin)
+        else:
+            self.floor_margin_ratio = float(self.spec.get("default_floor_margin", 0.80))
         self.model_path = Path(model_path) if model_path is not None else None
         self.ort_threads = int(ort_threads)
         self.median_window = max(1, int(median_window))
