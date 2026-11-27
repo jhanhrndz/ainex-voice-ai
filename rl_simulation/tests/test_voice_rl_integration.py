@@ -75,9 +75,11 @@ def test_explore_fsm_cruise_anti_oscillation_and_head_scan():
     c_resume = ctrl.compute_command(clear, now_s=0.9)
     assert c_resume.state == "CRUISE" and not c_resume.should_pause
 
-    # If pedestrian stays stationary >0.9s -> smoothly transitions from YIELD to EVADE/PIVOT
-    ctrl.compute_command(ped, now_s=1.2)
-    e_after_yield = ctrl.compute_command(ped, now_s=2.2)
+    # If pedestrian stays stationary >0.9s (after cooldown expires) -> transitions from YIELD to EVADE/PIVOT
+    ctrl.compute_command(clear, now_s=6.0)
+    y2 = ctrl.compute_command(ped, now_s=6.2)
+    assert y2.state == "YIELD" and y2.should_pause
+    e_after_yield = ctrl.compute_command(ped, now_s=7.2)
     assert e_after_yield.state in ("EVADE", "PIVOT") and not e_after_yield.should_pause
 
     # 3. Reset & test flat-wall lock + anti-ping-pong corner escape

@@ -76,7 +76,7 @@ def test_median_filter_rejects_isolated_stride_glitch():
     bridge.extract_16_sectors(clear_map, apply_floor_mask=False)
     # Single isolated glitch frame in LOWER band -> median([1.0, 1.0, 0.18]) == 1.0 (rejected!)
     lower_glitch_map = clear_map.copy()
-    lower_glitch_map[int(h * 0.56) : int(h * 0.86), :] = 0.36
+    lower_glitch_map[int(h * 0.56) : int(h * 0.94), :] = 0.36
     s_glitch = bridge.extract_16_sectors(lower_glitch_map, apply_floor_mask=False)
     assert np.allclose(s_glitch[8:16], 1.0, atol=1e-3), f"1-frame lower glitch should be rejected: {s_glitch[8:16]}"
 

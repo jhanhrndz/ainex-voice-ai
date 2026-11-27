@@ -325,8 +325,8 @@ class DepthPerceptionBridge:
             # relative monocular models shift its depth beyond the floor plane; flagging pixels
             # > 1.42*fp prevents erasing flat walls as "floor" while avoiding midas_orion open-floor noise.
             fg_wall_occluded = (
-                (floor_profile <= 0.80)
-                & (work > 1.42 * floor_profile)
+                (floor_profile <= 0.90)
+                & (work > 1.30 * floor_profile)
                 & (work < self.max_range_m * 0.98)
             )
             is_floor = (work >= (self.floor_margin_ratio * floor_profile)) & (~fg_wall_occluded)
@@ -337,7 +337,7 @@ class DepthPerceptionBridge:
 
         y0 = int(h * 0.22)
         y1 = int(h * 0.56)
-        y2 = int(h * 0.86)
+        y2 = int(h * 0.94)
         bands = (work[y0:y1, :], work[y1:y2, :])
 
         # Columns in image go left (+yaw) -> right (-yaw); reverse so sector 0 = right (-38 deg), sector 7 = left (+38 deg)

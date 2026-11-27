@@ -136,9 +136,10 @@ class ExploreSim2RealController:
         require_policy: bool = False,
         cruise_residual_scale: float = 0.15,
         evade_residual_scale: float = 0.35,
-        clear_confirm_s: float = 0.35,
+        clear_confirm_s: float = 0.55,
         stuck_scan_timeout_s: float = 6.5,
         yield_duration_s: float = 0.90,
+        yield_cooldown_s: float = 5.0,
         scan_memory_s: float = 15.0,
     ) -> None:
         self.model_path = Path(model_path or DEFAULT_MODEL_PATH)
@@ -149,6 +150,7 @@ class ExploreSim2RealController:
         self.clear_confirm_s = float(clear_confirm_s)
         self.stuck_scan_timeout_s = float(stuck_scan_timeout_s)
         self.yield_duration_s = float(yield_duration_s)
+        self.yield_cooldown_s = float(yield_cooldown_s)
         self.scan_memory_s = float(scan_memory_s)
         self.max_range_m = float(max_range_m)
 
@@ -171,6 +173,7 @@ class ExploreSim2RealController:
         self._obs_confirm_count: int = 0
         self._forced_pivot_until_t: float = 0.0
         self._yield_start_t: float = 0.0
+        self._last_yield_t: float = -1e9
         self._prev_min_upper_center: Optional[float] = None
         self._last_scan_time_t: float = -1e9
         self._last_scan_dir: float = 0.0
@@ -217,6 +220,7 @@ class ExploreSim2RealController:
         self._obs_confirm_count = 0
         self._forced_pivot_until_t = 0.0
         self._yield_start_t = 0.0
+        self._last_yield_t = -1e9
         self._prev_min_upper_center = None
         self._last_scan_time_t = -1e9
         self._last_scan_dir = 0.0
@@ -314,20 +318,24 @@ class ExploreSim2RealController:
                 self._last_scan_dir = 0.0
                 self._last_scan_kept_dir = False
 
-            # Sudden tall obstacle / pedestrian crossing in upper frontal band -> polite YIELD pause
+            # Sudden tall obstacle / pedestrian crossing into a previously CLEAR corridor (>1.05m -> <0.58m),
+            # gated by a 5.0s cooldown so wall edges never spam repeated YIELD pauses.
             sudden_pedestrian = (
                 prev_upper is not None
-                and min_upper_center < 0.60
-                and (prev_upper - min_upper_center) >= 0.22
+                and prev_upper > 1.05
+                and min_upper_center < 0.58
+                and (prev_upper - min_upper_center) >= 0.30
+                and (now - self._last_yield_t) >= self.yield_cooldown_s
             )
             if sudden_pedestrian:
                 self.state = "YIELD"
                 self._yield_start_t = now
+                self._last_yield_t = now
                 self._cruise_since_t = None
                 self._obs_confirm_count = 0
             else:
-                emergency_close = (min_center < 0.65) or (min_wide < 0.54)
-                frontal_obstacle = (min_center < 0.96) or (min_wide < 0.78)
+                emergency_close = (min_center < 0.68) or (min_wide < 0.58)
+                frontal_obstacle = (min_center < 0.98) or (min_wide < 0.80)
                 if emergency_close:
                     self._obs_confirm_count = 2
                 elif frontal_obstacle:
@@ -356,13 +364,14 @@ class ExploreSim2RealController:
                 self._clear_since_t = None
 
         elif self.state in ("EVADE", "HEAD_SCAN"):
-            # Exit promptly once frontal cone is open (relaxed side margin avoids corner lock)
-            corridor_clear = (min_center > 1.12) and (min_wide > 0.68)
+            # Require clear frontal cone + safe lateral clearance (0.78m) for 0.55s so feet clear
+            # low shoes cleanly and Nelson angles away from parallel walls instead of scraping them.
+            corridor_clear = (min_center > 1.15) and (min_wide > 0.78)
             if corridor_clear and not in_forced_pivot:
                 if self._clear_since_t is None:
                     self._clear_since_t = now
                 elif (now - self._clear_since_t) >= self.clear_confirm_s:
-                    # Immediate clean exit back to straight CRUISE (zero over-turning)
+                    # Clean exit back to CRUISE with extra lateral clearance margin
                     self.state = "CRUISE"
                     self._cruise_since_t = now
                     self._clear_since_t = None
@@ -400,12 +409,23 @@ class ExploreSim2RealController:
             )
 
         if self.state == "CRUISE":
-            flank_bias = float(np.clip((left_score - right_score) * 0.12, -0.10, 0.10))
+            # Soft flank repulsion: if a parallel wall or shoe edge sits close on extreme left/right
+            # (r[0] or r[7] < 0.72m), gently push away (+left if right blocked, -right if left blocked)
+            right_edge = float(min(r[0], r[1]))
+            left_edge = float(min(r[6], r[7]))
+            flank_repel = 0.0
+            if right_edge < 0.72 and right_edge < left_edge - 0.08:
+                flank_repel = float(np.clip((0.72 - right_edge) * 0.90, 0.12, 0.42))
+            elif left_edge < 0.72 and left_edge < right_edge - 0.08:
+                flank_repel = -float(np.clip((0.72 - left_edge) * 0.90, 0.12, 0.42))
+
+            flank_bias = float(np.clip((left_score - right_score) * 0.12, -0.10, 0.10)) + flank_repel
             prior_cmd = np.array([0.88, 0.0, flank_bias], dtype=np.float32)
             raw_cmd = np.clip(prior_cmd + self.cruise_residual_scale * residual_action, -1.0, 1.0).astype(np.float32)
-            # Prevent open-corridor PPO drift from causing spontaneous circles
+            # Keep open corridors straight (<=0.18) while allowing up to 0.45 flank repulsion off parallel walls
+            yaw_limit = 0.45 if abs(flank_repel) > 0.01 else 0.18
             raw_cmd[0] = float(np.clip(raw_cmd[0], 0.70, 1.0))
-            raw_cmd[2] = float(np.clip(raw_cmd[2], -0.18, 0.18))
+            raw_cmd[2] = float(np.clip(raw_cmd[2], -yaw_limit, yaw_limit))
             reported_state = "CRUISE"
         else:
             # EVADE or HEAD_SCAN: locked direction, progressive slowdown, early pivot
