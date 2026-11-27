@@ -27,6 +27,7 @@ VEL_MAX_Y_AMP = float(os.environ.get("VEL_MAX_Y_AMP", "0.004"))    # Amplitud m�
 VEL_MAX_ROT_DEG = float(os.environ.get("VEL_MAX_ROT_DEG", "10.0")) # Giro máximo (+izq / -der, deg/paso)
 VEL_X_DEADZONE = float(os.environ.get("VEL_X_DEADZONE", "0.002"))  # Zona muerta para pivot limpio en sitio
 VEL_WATCHDOG_TIMEOUT_S = float(os.environ.get("VEL_WATCHDOG_TIMEOUT_S", "1.8"))
+SERVO_EXPLORA_PULSE = int(os.environ.get("SERVO_EXPLORA_PULSE", "480"))  # Inclinación ligera física (~-5° bajo frente)
 
 # Referencias globales inicializadas en tiempo de ejecución (ROS en Raspberry Pi)
 rospy = None
@@ -170,11 +171,11 @@ def mover_camara(direccion_camara):
 
 
 def inclinar_cabeza(inclinacion):
-    """Controla el servo vertical 24 de la cabeza (incluye `servo_explora` = -17° / pulso 430)."""
+    """Controla el servo vertical 24 de la cabeza (incluye `servo_explora` calibrado al físico, pulso 480)."""
     pulso = {
         "servo_arriba": 630,
         "servo_frente": 500,
-        "servo_explora": 430,
+        "servo_explora": SERVO_EXPLORA_PULSE,
         "servo_abajo": 350,
     }.get(inclinacion.lower())
 

@@ -32,7 +32,7 @@ param(
     [ValidateSet("depth_anything_metric", "depth_anything_relative", "midas_orion")]
     [string]$DepthBackend = "depth_anything_metric",
     [double]$DepthScale = 1.0,
-    [string]$CameraTiltDeg = "",
+    [string]$CameraTiltDeg = "-18.0",
     [string]$FloorMargin = "",
     [switch]$DryRun,
     [switch]$TestHeadScan,
