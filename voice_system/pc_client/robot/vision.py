@@ -5,6 +5,10 @@ import base64
 import urllib.request
 import numpy as np
 from config.settings import DIR_IP
+try:
+    from config.settings import CAMERA_PORT
+except ImportError:
+    CAMERA_PORT = 8080
 
 class RobotVision:
     def __init__(self, controlador):
@@ -17,9 +21,9 @@ class RobotVision:
         """
         # 1. Endpoints directos de snapshot (ultrarrápidos, 10-30 ms, compatibles con simulación y ROS)
         candidate_urls = [
-            f"http://{DIR_IP}:8080/snapshot?topic=/camera/image_raw",
-            f"http://{DIR_IP}:8080/snapshot",
-            f"http://{DIR_IP}:8080/snapshot.jpg",
+            f"http://{DIR_IP}:{CAMERA_PORT}/snapshot?topic=/camera/image_raw",
+            f"http://{DIR_IP}:{CAMERA_PORT}/snapshot",
+            f"http://{DIR_IP}:{CAMERA_PORT}/snapshot.jpg",
         ]
         for url in candidate_urls:
             try:
@@ -37,7 +41,7 @@ class RobotVision:
                 continue
 
         # 2. Extracción directa del primer frame de un stream MJPEG por delimitadores JPEG
-        stream_url = f"http://{DIR_IP}:8080/stream?topic=/camera/image_raw"
+        stream_url = f"http://{DIR_IP}:{CAMERA_PORT}/stream?topic=/camera/image_raw"
         try:
             req = urllib.request.Request(stream_url, headers={'User-Agent': 'AiNexVision/2.0', 'Accept': 'image/jpeg'})
             with urllib.request.urlopen(req, timeout=timeout_s) as stream:

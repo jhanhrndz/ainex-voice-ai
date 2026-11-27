@@ -79,6 +79,7 @@ if (Test-Path $VirtualEnvPython) {
 # 2. Safety isolation configuration
 $env:ROBOT_BACKEND = "simulation"
 $env:ROBOT_PORT = "$Port"
+$env:CAMERA_PORT = "$CameraPort"
 Write-Host "[SETUP] Backend mode configured: ROBOT_BACKEND='$($env:ROBOT_BACKEND)'" -ForegroundColor Green
 Write-Host "[SETUP] Target Loopback Address: 127.0.0.1:$Port" -ForegroundColor Green
 if (-not $NoCamera) {
