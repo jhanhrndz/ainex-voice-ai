@@ -9,6 +9,7 @@ Servidor TCP Modular con Despachador en Cascada de 4 Niveles:
 4. Fail-Safe sin desconexión de socket
 """
 
+import math
 import os
 import signal
 import sys
@@ -19,21 +20,27 @@ from time import sleep
 
 # =====================================================================
 # PARÁMETROS FÍSICOS SEGUROS PARA EXPLORACIÓN CONTINUA (TAREA 3 - `vel`)
-# Caminata recta normal (gear=3) + giro suave estabilizado (gear=2, sin strafe y, con rampa).
+# Engranaje constante (sin saltos 3<->2 en medio del paso), giro suave 5.5° sin strafe y,
+# acoplamiento continuo x<->rot, pausa neutra al invertir giro y guardia de equilibrio /imu.
 # Todos ajustables vía variables de entorno sin modificar código.
 # =====================================================================
-VEL_STEP_GEAR = int(os.environ.get("VEL_STEP_GEAR", "3"))              # Engranaje recto Hiwonder (1..4)
-VEL_TURN_GEAR = int(os.environ.get("VEL_TURN_GEAR", "2"))              # Engranaje más pausado al girar
-VEL_TURN_ENTER_DEG = float(os.environ.get("VEL_TURN_ENTER_DEG", "3.0"))# Umbral para bajar a gear de giro
-VEL_TURN_EXIT_DEG = float(os.environ.get("VEL_TURN_EXIT_DEG", "1.5"))  # Histéresis para volver a gear recto
-VEL_MAX_X_AMP = float(os.environ.get("VEL_MAX_X_AMP", "0.020"))        # Amplitud máxima frontal (m/paso)
-VEL_MAX_Y_AMP = float(os.environ.get("VEL_MAX_Y_AMP", "0.0"))          # 0.0 en físico evita balanceo lateral al girar
-VEL_MAX_ROT_DEG = float(os.environ.get("VEL_MAX_ROT_DEG", "6.5"))      # Giro suave (+izq / -der, deg/paso)
-VEL_X_DEADZONE = float(os.environ.get("VEL_X_DEADZONE", "0.002"))      # Zona muerta para pivot limpio en sitio
-VEL_SLEW_X_PER_S = float(os.environ.get("VEL_SLEW_X_PER_S", "0.018"))  # Rampa máxima de avance (m/s)
-VEL_SLEW_ROT_PER_S = float(os.environ.get("VEL_SLEW_ROT_PER_S", "7.0"))# Rampa máxima de giro (deg/s)
+VEL_STEP_GEAR = int(os.environ.get("VEL_STEP_GEAR", "3"))                  # Engranaje constante Hiwonder (1..4)
+VEL_MAX_X_AMP = float(os.environ.get("VEL_MAX_X_AMP", "0.020"))            # Amplitud máxima frontal (m/paso)
+VEL_MAX_Y_AMP = float(os.environ.get("VEL_MAX_Y_AMP", "0.0"))              # 0.0 en físico evita balanceo lateral
+VEL_MAX_ROT_DEG = float(os.environ.get("VEL_MAX_ROT_DEG", "5.5"))          # Giro suave ideal para piso liso (deg/paso)
+VEL_X_DEADZONE = float(os.environ.get("VEL_X_DEADZONE", "0.002"))          # Zona muerta para pivot limpio en sitio
+VEL_SLEW_X_PER_S = float(os.environ.get("VEL_SLEW_X_PER_S", "0.012"))      # Rampa suave de avance (m/s)
+VEL_SLEW_ROT_PER_S = float(os.environ.get("VEL_SLEW_ROT_PER_S", "5.0"))    # Rampa suave de giro (deg/s)
+VEL_SIGN_FLIP_HOLD_S = float(os.environ.get("VEL_SIGN_FLIP_HOLD_S", "0.30")) # Paso neutro al cambiar +rot <-> -rot
 VEL_WATCHDOG_TIMEOUT_S = float(os.environ.get("VEL_WATCHDOG_TIMEOUT_S", "1.8"))
-SERVO_EXPLORA_PULSE = int(os.environ.get("SERVO_EXPLORA_PULSE", "480"))  # Inclinación ligera física (~-5° bajo frente)
+SERVO_EXPLORA_PULSE = int(os.environ.get("SERVO_EXPLORA_PULSE", "480"))    # Inclinación ligera física (~-5° bajo frente)
+
+# Guardia de equilibrio en lazo cerrado con el tópico ROS /imu (complementary_filter_node)
+IMU_BALANCE_ENABLED = os.environ.get("IMU_BALANCE_ENABLED", "1").lower() not in ("0", "false", "no")
+IMU_MAX_TILT_DEG = float(os.environ.get("IMU_MAX_TILT_DEG", "11.0"))       # Umbral preventivo de desvío (|Δroll| o |Δpitch|)
+IMU_RECOVER_TILT_DEG = float(os.environ.get("IMU_RECOVER_TILT_DEG", "5.5"))# Umbral para reanudar tras estabilizar
+IMU_RECOVERY_HOLD_S = float(os.environ.get("IMU_RECOVERY_HOLD_S", "0.45")) # Tiempo mínimo neutro al estabilizar
+IMU_MAX_HOLD_S = float(os.environ.get("IMU_MAX_HOLD_S", "2.0"))            # Límite máximo anti-bloqueo por ruido de sensor
 
 # Referencias globales inicializadas en tiempo de ejecución (ROS en Raspberry Pi)
 rospy = None
@@ -130,38 +137,137 @@ class VelWatchdog:
         return (ts - self.last_vel_ts) > self.timeout_s
 
 
+def quat_xyzw_to_rp_deg(qx, qy, qz, qw):
+    """Convierte cuaternión ROS (x, y, z, w) a (roll_deg, pitch_deg) en grados."""
+    sinr_cosp = 2.0 * (qw * qx + qy * qz)
+    cosr_cosp = 1.0 - 2.0 * (qx * qx + qy * qy)
+    roll = math.degrees(math.atan2(sinr_cosp, cosr_cosp))
+
+    sinp = 2.0 * (qw * qy - qz * qx)
+    sinp = max(-1.0, min(1.0, sinp))
+    pitch = math.degrees(math.asin(sinp))
+    return (roll, pitch)
+
+
+class ImuBalanceGuard:
+    """
+    Guardia preventiva de equilibrio en lazo cerrado usando el tópico ROS `/imu`.
+    - Auto-calibra la postura neutra `(roll_0, pitch_0)` (compensando el ángulo natural de `walk_ready`).
+    - Si `|Δroll|` o `|Δpitch|` supera `max_tilt_deg` (11°), solicita neutralizar `(x=0, y=0, rot=0)`
+      durante al menos `recovery_hold_s` (0.45 s) y hasta bajar de `recover_tilt_deg` (5.5°),
+      evitando que una oscilación puntual se amplifique hasta una caída.
+    """
+
+    def __init__(
+        self,
+        enabled=IMU_BALANCE_ENABLED,
+        max_tilt_deg=IMU_MAX_TILT_DEG,
+        recover_tilt_deg=IMU_RECOVER_TILT_DEG,
+        recovery_hold_s=IMU_RECOVERY_HOLD_S,
+        max_hold_s=IMU_MAX_HOLD_S,
+        calib_samples=10,
+    ):
+        self.enabled = bool(enabled)
+        self.max_tilt_deg = float(max_tilt_deg)
+        self.recover_tilt_deg = float(recover_tilt_deg)
+        self.recovery_hold_s = float(recovery_hold_s)
+        self.max_hold_s = float(max_hold_s)
+        self.calib_samples = max(1, int(calib_samples))
+
+        self._calib_rolls = []
+        self._calib_pitches = []
+        self.base_roll = 0.0
+        self.base_pitch = 0.0
+        self.calibrated = False
+
+        self.last_roll = 0.0
+        self.last_pitch = 0.0
+        self.last_imu_ts = 0.0
+        self.recovering = False
+        self._recover_start_ts = 0.0
+
+    def reset_recovery(self):
+        self.recovering = False
+        self._recover_start_ts = 0.0
+
+    def update_orientation(self, qx, qy, qz, qw, now=None):
+        """Actualiza inclinación del torso desde un mensaje ROS `sensor_msgs/Imu`."""
+        ts = time.monotonic() if now is None else float(now)
+        roll, pitch = quat_xyzw_to_rp_deg(qx, qy, qz, qw)
+        self.last_roll = roll
+        self.last_pitch = pitch
+        self.last_imu_ts = ts
+
+        if not self.calibrated:
+            self._calib_rolls.append(roll)
+            self._calib_pitches.append(pitch)
+            if len(self._calib_rolls) >= self.calib_samples:
+                self.base_roll = sum(self._calib_rolls) / len(self._calib_rolls)
+                self.base_pitch = sum(self._calib_pitches) / len(self._calib_pitches)
+                self.calibrated = True
+            return False
+
+        d_roll = abs(roll - self.base_roll)
+        d_pitch = abs(pitch - self.base_pitch)
+        peak_dev = max(d_roll, d_pitch)
+
+        if not self.recovering:
+            if peak_dev >= self.max_tilt_deg:
+                self.recovering = True
+                self._recover_start_ts = ts
+                return True
+        else:
+            elapsed = ts - self._recover_start_ts
+            if (elapsed >= self.recovery_hold_s and peak_dev <= self.recover_tilt_deg) or (elapsed >= self.max_hold_s):
+                self.recovering = False
+        return self.recovering
+
+    def should_stabilize(self, now=None):
+        if not self.enabled or not self.calibrated:
+            return False
+        ts = time.monotonic() if now is None else float(now)
+        # Si /imu dejó de publicar (>1.5s), no bloquear al robot
+        if (ts - self.last_imu_ts) > 1.5:
+            self.recovering = False
+            return False
+        if self.recovering and (ts - self._recover_start_ts) >= self.max_hold_s:
+            self.recovering = False
+        return self.recovering
+
+
 class VelSmoother:
     """
-    Suavizador biomecánico de transiciones para el robot físico Nelson:
-    - Aplica rampa (slew-rate) sobre `x_amp` y `rot_deg` para evitar tirones al iniciar/frenar un giro.
-    - Conmuta con histéresis entre `VEL_STEP_GEAR` (3, caminata recta) y `VEL_TURN_GEAR` (2, giro estable).
+    Suavizador biomecánico continuo para el robot físico Nelson (sin discontinuidades):
+    - Mantiene un único `step_velocity` constante (`VEL_STEP_GEAR`) para nunca alterar la tabla
+      de cadencia `dsp_param` en medio de un paso en vuelo.
+    - Acopla `target_x` de forma continua al giro ANTES de la rampa (cero escalones en 3.5°).
+    - Aplica rampa suave (slew-rate) sobre `x_amp` y `rot_deg`.
+    - Inserta un paso neutro breve (`sign_flip_hold_s = 0.30s` en `rot=0°`) al invertir `+rot <-> -rot`.
     - Evita re-publicar micro-fluctuaciones innecesarias a `GaitManager.move()`.
     """
 
     def __init__(
         self,
-        straight_gear=VEL_STEP_GEAR,
-        turn_gear=VEL_TURN_GEAR,
-        turn_enter_deg=VEL_TURN_ENTER_DEG,
-        turn_exit_deg=VEL_TURN_EXIT_DEG,
+        step_gear=VEL_STEP_GEAR,
+        max_rot_deg=VEL_MAX_ROT_DEG,
         slew_x_per_s=VEL_SLEW_X_PER_S,
         slew_rot_per_s=VEL_SLEW_ROT_PER_S,
+        sign_flip_hold_s=VEL_SIGN_FLIP_HOLD_S,
     ):
-        self.straight_gear = max(1, min(4, int(straight_gear)))
-        self.turn_gear = max(1, min(4, int(turn_gear)))
-        self.turn_enter_deg = float(turn_enter_deg)
-        self.turn_exit_deg = float(turn_exit_deg)
+        self.step_gear = max(1, min(4, int(step_gear)))
+        self.max_rot_deg = max(1.0, float(max_rot_deg))
         self.slew_x_per_s = max(0.002, float(slew_x_per_s))
         self.slew_rot_per_s = max(1.0, float(slew_rot_per_s))
+        self.sign_flip_hold_s = max(0.0, float(sign_flip_hold_s))
         self.reset()
 
     def reset(self):
         self.cur_x = 0.0
         self.cur_y = 0.0
         self.cur_rot = 0.0
-        self.cur_gear = self.straight_gear
         self._last_ts = None
         self._last_sent = None
+        self._sign_hold_until = 0.0
 
     @staticmethod
     def _slew(cur, target, max_delta):
@@ -178,25 +284,32 @@ class VelSmoother:
             dt = max(0.05, min(0.50, ts - self._last_ts))
         self._last_ts = ts
 
-        self.cur_x = self._slew(self.cur_x, float(target_x), self.slew_x_per_s * dt)
+        tgt_rot = float(target_rot)
+        # Amortiguación en cruce por cero: si se invierte el sentido (+ <-> -), llegar primero a 0°
+        # y mantener un paso neutro breve para disipar la inercia rotacional antes de girar al otro lado.
+        if ts < self._sign_hold_until:
+            effective_tgt_rot = 0.0
+        elif self.cur_rot * tgt_rot < -0.25:
+            effective_tgt_rot = 0.0
+            next_rot = self._slew(self.cur_rot, 0.0, self.slew_rot_per_s * dt)
+            if abs(next_rot) <= 0.15 and self.sign_flip_hold_s > 0.0:
+                self._sign_hold_until = ts + self.sign_flip_hold_s
+        else:
+            effective_tgt_rot = tgt_rot
+
+        self.cur_rot = self._slew(self.cur_rot, effective_tgt_rot, self.slew_rot_per_s * dt)
+
+        # Acoplamiento continuo x <-> rot ANTES de la rampa (cero escalones bruscos):
+        # recto (0°) -> 100% avance; giro máximo (5.5°) -> reduce suavemente el avance frontal hacia 0.
+        turn_frac = min(1.0, max(abs(self.cur_rot), abs(effective_tgt_rot)) / self.max_rot_deg)
+        coupled_target_x = float(target_x) * max(0.0, 1.0 - 0.85 * turn_frac)
+
+        self.cur_x = self._slew(self.cur_x, coupled_target_x, self.slew_x_per_s * dt)
         self.cur_y = self._slew(self.cur_y, float(target_y), 0.008 * dt)
-        self.cur_rot = self._slew(self.cur_rot, float(target_rot), self.slew_rot_per_s * dt)
 
-        # Histéresis de cadencia: paso normal (3) recto, paso más estable (2) durante giros
-        abs_rot = abs(self.cur_rot)
-        if self.cur_gear != self.turn_gear and abs_rot >= self.turn_enter_deg:
-            self.cur_gear = self.turn_gear
-        elif self.cur_gear != self.straight_gear and abs_rot <= self.turn_exit_deg:
-            self.cur_gear = self.straight_gear
+        eff_x = 0.0 if self.cur_x < VEL_X_DEADZONE else self.cur_x
 
-        # Al girar fuerte (> 3.5°), limitar suavemente el avance frontal para mantener ZMP centrado
-        eff_x = self.cur_x
-        if abs_rot >= 3.5:
-            eff_x = min(eff_x, 0.008)
-        if eff_x < VEL_X_DEADZONE:
-            eff_x = 0.0
-
-        cmd = (int(self.cur_gear), round(eff_x, 4), round(self.cur_y, 4), round(self.cur_rot, 1))
+        cmd = (int(self.step_gear), round(eff_x, 4), round(self.cur_y, 4), round(self.cur_rot, 1))
         if self._last_sent is None:
             should_send = True
         else:
@@ -205,7 +318,7 @@ class VelSmoother:
                 cmd[0] != lg
                 or abs(cmd[1] - lx) >= 0.002
                 or abs(cmd[2] - ly) >= 0.001
-                or abs(cmd[3] - lr) >= 0.8
+                or abs(cmd[3] - lr) >= 0.6
             )
         if should_send:
             self._last_sent = cmd
@@ -214,6 +327,8 @@ class VelSmoother:
 
 vel_watchdog = VelWatchdog()
 vel_smoother = VelSmoother()
+imu_guard = ImuBalanceGuard()
+_imu_stabilizing_active = False
 _current_pan_pulse = 500
 
 
@@ -233,9 +348,12 @@ def _log_err(msg, *args):
 
 
 def detener_marcha_segura(motivo=""):
-    """Detiene inmediatamente GaitManager y limpia el estado del watchdog y suavizador."""
+    """Detiene inmediatamente GaitManager y limpia el estado del watchdog, suavizador y guardia IMU."""
+    global _imu_stabilizing_active
     vel_watchdog.clear()
     vel_smoother.reset()
+    imu_guard.reset_recovery()
+    _imu_stabilizing_active = False
     if gait_manager is not None:
         try:
             gait_manager.stop()
@@ -351,6 +469,7 @@ def ejecutar_comando(comando, now=None):
         _log_info("🛑 Movimiento detenido")
         return
     elif comando.startswith("vel "):
+        global _imu_stabilizing_active
         parsed = parse_vel_command(comando)
         if parsed is None:
             _log_warn(f"⚠️ Comando vel malformado: '{comando}'")
@@ -359,19 +478,36 @@ def ejecutar_comando(comando, now=None):
         entered_vel = vel_watchdog.mark_vel(now=now)
         if entered_vel:
             vel_smoother.reset()
+            _imu_stabilizing_active = False
             # Habilitar GaitManager solo en la transición de entrada para evitar micro-pausas en marcha
             try:
                 gait_manager.enable()
             except Exception:
                 pass
             _log_info(
-                "🚀 [EXPLORA] Modo vel suave activo (gear recto=%d/giro=%d, max_x=%.3fm, max_y=%.3fm, max_rot=%.1f°)",
+                "🚀 [EXPLORA] Modo vel continuo estable activo (gear=%d fijo, max_x=%.3fm, max_rot=%.1f°, imu_guard=%s)",
                 VEL_STEP_GEAR,
-                VEL_TURN_GEAR,
                 VEL_MAX_X_AMP,
-                VEL_MAX_Y_AMP,
                 VEL_MAX_ROT_DEG,
+                "ON" if imu_guard.enabled else "OFF",
             )
+
+        # Guardia preventiva de equilibrio con /imu: si el torso oscila > 11°, neutralizar marcha en el sitio
+        if imu_guard.should_stabilize(now=now):
+            if not _imu_stabilizing_active:
+                _log_warn(
+                    "⚖️ [IMU GUARD] Desbalance detectado (roll=%.1f°, pitch=%.1f°): neutralizando paso para estabilizar...",
+                    imu_guard.last_roll - imu_guard.base_roll,
+                    imu_guard.last_pitch - imu_guard.base_pitch,
+                )
+                vel_smoother.reset()
+                gait_manager.move(VEL_STEP_GEAR, 0.0, 0.0, 0.0)
+                _imu_stabilizing_active = True
+            return
+        elif _imu_stabilizing_active:
+            _log_info("✅ [IMU GUARD] Equilibrio recuperado; reanudando giro suave.")
+            _imu_stabilizing_active = False
+
         (step_vel, x_amp, y_amp, rot_deg), should_send = vel_smoother.update(
             target_x, target_y, target_rot, now=now
         )
@@ -501,6 +637,24 @@ def _init_ros_hardware():
     rospy.init_node('tcp_gait_server')
     gait_manager = GaitManager()
     rospy.sleep(0.2)
+
+    # Suscripción ligera a /imu para guardia preventiva de equilibrio en lazo cerrado
+    if imu_guard.enabled:
+        try:
+            from sensor_msgs.msg import Imu
+
+            def _on_imu(msg):
+                o = msg.orientation
+                imu_guard.update_orientation(o.x, o.y, o.z, o.w)
+
+            rospy.Subscriber('/imu', Imu, _on_imu, queue_size=5)
+            rospy.loginfo(
+                "⚖️ Guardia de equilibrio /imu activa (umbral=%.1f°, recuperación=%.1f°)",
+                imu_guard.max_tilt_deg,
+                imu_guard.recover_tilt_deg,
+            )
+        except Exception as e:
+            rospy.logwarn(f"No se pudo suscribir a /imu (continuando sin guardia IMU): {e}")
 
     try:
         official_motion_manager = MotionManager(ACTION_GROUPS_DIR)

@@ -34,50 +34,96 @@ def test_parse_and_map_vel_enforces_integer_gear_and_physical_clamps():
     assert t800.parse_vel_command("vel bad input") is None
     assert t800.parse_vel_command("adelante") is None
 
-    # Full forward + max left turn -> integer gear 3, max_x=0.020, zero lateral strafe (y=0.0), smooth max_rot=+6.5
+    # Full forward + max left turn -> integer gear 3, max_x=0.020, zero lateral strafe (y=0.0), smooth max_rot=+5.5
     gear, x_amp, y_amp, rot = t800.map_vel_to_physical_gait(1.0, 1.0, 1.0)
     assert isinstance(gear, int) and gear == 3
     assert x_amp == pytest.approx(0.020, abs=1e-5)
     assert y_amp == pytest.approx(0.0, abs=1e-5)
-    assert rot == pytest.approx(6.5, abs=1e-3)
+    assert rot == pytest.approx(5.5, abs=1e-3)
 
     # Close pivot (-0.85 vx -> v_x_norm=0.075 -> 0.0015m < 0.002 deadzone -> clean 0.0 in-place pivot)
     gear_p, x_p, y_p, rot_p = t800.map_vel_to_physical_gait(-0.85, -0.5, -1.0)
     assert isinstance(gear_p, int) and gear_p == 3
     assert x_p == 0.0
     assert y_p == pytest.approx(0.0, abs=1e-5)
-    assert rot_p == pytest.approx(-6.5, abs=1e-3)  # -RIGHT matches physical `derecha`
+    assert rot_p == pytest.approx(-5.5, abs=1e-3)  # -RIGHT matches physical `derecha`
 
 
-def test_vel_smoother_ramps_gently_and_switches_turn_gear():
-    """Verify VelSmoother ramps x_amp and rot_deg gradually and drops cadence from gear 3 -> 2 while turning."""
+def test_vel_smoother_constant_gear_continuous_coupling_and_zero_crossing_hold():
+    """Verify VelSmoother keeps constant gear=3 (no mid-stride shift), couples x continuously, and pauses on sign flip."""
     t800 = _load_t800_module()
     smoother = t800.VelSmoother()
 
-    # Straight cruise starts smoothly at gear 3 (ramps up without jumping straight to 0.020)
+    # Straight cruise ramps up smoothly at constant gear=3
     cmd0, send0 = smoother.update(0.020, 0.0, 0.0, now=1.0)
     assert send0 is True
-    assert cmd0[0] == 3 and 0.003 <= cmd0[1] <= 0.006 and cmd0[3] == 0.0
+    assert cmd0[0] == 3 and 0.002 <= cmd0[1] <= 0.004 and cmd0[3] == 0.0
 
-    # After ~1.0s straight, reaches full 0.020m at gear 3
-    for t in (1.25, 1.50, 1.75, 2.00):
+    for t in (1.25, 1.50, 1.75, 2.00, 2.25, 2.50, 2.75):
         cmd_c, _ = smoother.update(0.020, 0.0, 0.0, now=t)
     assert cmd_c[0] == 3 and cmd_c[1] == pytest.approx(0.020, abs=0.001)
 
-    # Sudden full-right turn command -> ramps gradually (never jumps 0 -> -6.5 in 1 step!) and drops to gear 2
-    cmd_t1, send_t1 = smoother.update(0.0, 0.0, -6.5, now=2.25)
-    assert send_t1 is True
-    assert abs(cmd_t1[3]) <= 2.2, f"Turn jumped too abruptly on 1st tick: {cmd_t1}"
-    cmd_t2, _ = smoother.update(0.0, 0.0, -6.5, now=2.50)
-    assert cmd_t2[0] == 2, f"Expected calmer turn gear=2 once |rot|>=3 deg, got {cmd_t2}"
-    assert cmd_t2[2] == 0.0  # zero lateral strafe
+    # Entering a full-right turn ramps gradually at constant gear=3 (no 3->2 jump, no abrupt x step!)
+    prev_x = cmd_c[1]
+    for t in (3.00, 3.25, 3.50, 3.75, 4.00, 4.25):
+        cmd_t, _ = smoother.update(0.020, 0.0, -5.5, now=t)
+        assert cmd_t[0] == 3, f"Gear must stay constant (3) to avoid mid-stride DSP jump: {cmd_t}"
+        assert abs(cmd_t[1] - prev_x) <= 0.0045, f"x_amp dropped abruptly: {prev_x} -> {cmd_t[1]}"
+        assert cmd_t[2] == 0.0
+        prev_x = cmd_t[1]
+    assert cmd_t[3] == pytest.approx(-5.5, abs=0.2)
+    assert cmd_t[1] <= 0.004  # coupled down smoothly during max turn
 
-    # Duplicate steady command does not spam GaitManager.move()
-    for t in (2.75, 3.00, 3.25):
-        smoother.update(0.0, 0.0, -6.5, now=t)
-    cmd_steady, send_steady = smoother.update(0.0, 0.0, -6.5, now=3.50)
-    assert cmd_steady[0] == 2 and cmd_steady[3] == pytest.approx(-6.5, abs=0.2)
-    assert send_steady is False
+    # Reversing turn sign (-5.5 -> +5.5) must ramp through 0.0 and hold neutrally before going positive
+    cmd_rev1, _ = smoother.update(0.0, 0.0, +5.5, now=4.50)
+    assert cmd_rev1[3] < 0.0  # still ramping smoothly toward 0
+    for t in (4.75, 5.00, 5.25, 5.50):
+        cmd_zero, _ = smoother.update(0.0, 0.0, +5.5, now=t)
+    assert cmd_zero[3] == pytest.approx(0.0, abs=0.2)  # neutral zero-crossing hold active!
+    # After 0.30s neutral hold finishes -> smoothly ramps into positive turn
+    cmd_pos, _ = smoother.update(0.0, 0.0, +5.5, now=6.00)
+    assert cmd_pos[3] > 0.5
+
+
+def test_imu_balance_guard_calibrates_and_neutralizes_tilt(monkeypatch):
+    """Verify ImuBalanceGuard self-calibrates walk_ready lean and neutralizes vel when |d_roll| > 11 deg."""
+    import math
+
+    t800 = _load_t800_module()
+    fake_gait = MagicMock()
+    fake_rospy = MagicMock()
+    monkeypatch.setattr(t800, "gait_manager", fake_gait)
+    monkeypatch.setattr(t800, "rospy", fake_rospy)
+    t800.vel_watchdog.clear()
+    t800.imu_guard = t800.ImuBalanceGuard(calib_samples=3, max_tilt_deg=11.0, recover_tilt_deg=5.5, recovery_hold_s=0.45)
+
+    def _quat_from_rp(roll_deg, pitch_deg):
+        r = math.radians(roll_deg) * 0.5
+        p = math.radians(pitch_deg) * 0.5
+        return (
+            math.sin(r) * math.cos(p),
+            math.cos(r) * math.sin(p),
+            -math.sin(r) * math.sin(p),
+            math.cos(r) * math.cos(p),
+        )
+
+    # Calibrate on natural walk_ready lean (roll=0, pitch=+9 deg)
+    for i in range(3):
+        t800.imu_guard.update_orientation(*_quat_from_rp(0.0, 9.0), now=1.0 + 0.05 * i)
+    assert t800.imu_guard.calibrated is True
+    assert t800.imu_guard.should_stabilize(now=1.2) is False
+
+    # Sudden +14 deg roll wobble -> triggers balance recovery and sends neutral (gear=3, 0, 0, 0)
+    t800.imu_guard.update_orientation(*_quat_from_rp(14.0, 9.0), now=2.0)
+    assert t800.imu_guard.should_stabilize(now=2.05) is True
+    t800.ejecutar_comando("vel 0.9 0.0 1.0", now=2.05)
+    fake_gait.move.assert_called_with(3, 0.0, 0.0, 0.0)
+
+    # Once upright (roll=2 deg) for >= 0.45s -> recovers and resumes smooth motion
+    t800.imu_guard.update_orientation(*_quat_from_rp(2.0, 9.0), now=2.60)
+    assert t800.imu_guard.should_stabilize(now=2.60) is False
+    t800.ejecutar_comando("vel 0.9 0.0 0.0", now=2.65)
+    assert fake_gait.move.call_args[0][1] > 0.0
 
 
 def test_servo_explora_and_vel_entry_enable_and_watchdog(monkeypatch):
