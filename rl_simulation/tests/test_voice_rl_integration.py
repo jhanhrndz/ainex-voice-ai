@@ -39,10 +39,9 @@ def test_standalone_explore_controller_tcp_command():
     assert cmd_clear.to_tcp_line().startswith("vel ")
     assert cmd_clear.x_amplitude > 0.015  # open corridor cruises forward
 
-    # Obstacle right in front on right side -> should smoothly ramp into left turn (+w -> +rot_deg)
+    # Floor obstacle right in front on right side (lower band) -> should immediately pivot left (+rot_deg)
     blocked = np.ones(16, dtype=np.float32)
-    blocked[2:5] = 0.25  # 0.50m center-right
-    blocked[10:13] = 0.25
+    blocked[10:13] = 0.25  # 0.50m lower-band center-right
     cmd_obs = ctrl.compute_command(blocked, now_s=1.0)
     assert cmd_obs.min_distance_m <= 0.55
     assert cmd_obs.state == "PIVOT"
@@ -52,8 +51,14 @@ def test_standalone_explore_controller_tcp_command():
 
 
 def test_explore_fsm_cruise_anti_oscillation_and_head_scan():
-    """Verify CRUISE straightness, flat-wall turn lock (no left<->right flipping), early clear exit, and HEAD_SCAN."""
-    ctrl = ExploreSim2RealController(require_policy=False, clear_confirm_s=0.45, stuck_scan_timeout_s=4.0)
+    """Verify CRUISE straightness, flat-wall lock, anti-ping-pong corner scans, early exit, and pedestrian YIELD."""
+    ctrl = ExploreSim2RealController(
+        require_policy=False,
+        clear_confirm_s=0.35,
+        stuck_scan_timeout_s=6.5,
+        yield_duration_s=0.90,
+        scan_memory_s=15.0,
+    )
 
     # 1. CRUISE in open corridor -> straight walking (|cmd_w| <= 0.18)
     clear = np.ones(16, dtype=np.float32)
@@ -61,34 +66,51 @@ def test_explore_fsm_cruise_anti_oscillation_and_head_scan():
     assert c0.state == "CRUISE"
     assert c0.cmd[0] >= 0.70 and abs(c0.cmd[2]) <= 0.18
 
-    # 2. Symmetric flat wall at 0.76m (where right slightly beats left on frame 1, then left slightly beats right)
+    # 2. Sudden pedestrian stepping into upper frontal band (<0.60m) -> polite YIELD pause!
+    ped = clear.copy()
+    ped[2:6] = 0.24  # 0.48m in upper band
+    y1 = ctrl.compute_command(ped, now_s=0.5)
+    assert y1.state == "YIELD" and y1.should_pause
+    # If pedestrian passes cleanly before 0.9s -> immediately resumes CRUISE
+    c_resume = ctrl.compute_command(clear, now_s=0.9)
+    assert c_resume.state == "CRUISE" and not c_resume.should_pause
+
+    # If pedestrian stays stationary >0.9s -> smoothly transitions from YIELD to EVADE/PIVOT
+    ctrl.compute_command(ped, now_s=1.2)
+    e_after_yield = ctrl.compute_command(ped, now_s=2.2)
+    assert e_after_yield.state in ("EVADE", "PIVOT") and not e_after_yield.should_pause
+
+    # 3. Reset & test flat-wall lock + anti-ping-pong corner escape
+    ctrl.reset()
+    ctrl.compute_command(clear, now_s=0.0)
     wall_a = np.full(16, 0.38, dtype=np.float32)  # 0.76m
     wall_a[4:8] = 0.40  # left slightly clearer -> should lock LEFT (+1)
     ctrl.compute_command(wall_a, now_s=1.0)  # confirm frame 1
-    e1 = ctrl.compute_command(wall_a, now_s=1.2)  # confirm frame 2 -> enters PIVOT/EVADE LEFT
+    e1 = ctrl.compute_command(wall_a, now_s=1.2)  # confirm frame 2 -> enters PIVOT LEFT
     assert e1.state == "PIVOT"
-    assert e1.cmd[2] > 0.3 and e1.cmd[0] < 0.0  # pivots without sprinting into wall!
+    assert e1.cmd[2] > 0.3 and e1.cmd[0] < 0.0
 
-    # Flip sensor noise so right looks slightly clearer -> direction MUST STAY LOCKED LEFT (+1)!
+    # Flip sensor noise -> direction MUST STAY LOCKED LEFT (+1)!
     wall_b = np.full(16, 0.38, dtype=np.float32)
     wall_b[0:4] = 0.42
     e2 = ctrl.compute_command(wall_b, now_s=2.0)
     assert e2.cmd[2] > 0.3, f"Turn direction oscillated against flat wall: {e2.cmd}"
     assert not e2.needs_head_scan
 
-    # 3. After >4.0s still blocked -> requests HEAD_SCAN
-    e_stuck = ctrl.compute_command(wall_b, now_s=5.5)
+    # 4. After >6.5s blocked -> requests HEAD_SCAN #1 favoring RIGHT (-1)
+    e_stuck = ctrl.compute_command(wall_b, now_s=8.0)
     assert e_stuck.needs_head_scan and e_stuck.state == "HEAD_SCAN"
+    chosen1 = ctrl.apply_head_scan_result(left_clearance_m=0.65, right_clearance_m=1.60, now_s=11.0, pivot_duration_s=0.55)
+    assert chosen1 == -1.0
 
-    # 4. Apply HEAD_SCAN result favoring RIGHT -> switches cleanly to RIGHT (-1) pivot
-    chosen = ctrl.apply_head_scan_result(left_clearance_m=0.65, right_clearance_m=1.60, now_s=9.0, pivot_duration_s=1.5)
-    assert chosen == -1.0
-    e_after = ctrl.compute_command(wall_b, now_s=9.2)
-    assert e_after.cmd[2] < -0.4
+    # 5. If a 2nd HEAD_SCAN triggers within 15s (deep corner) even if LEFT reads higher,
+    # anti-ping-pong MUST KEEP RIGHT (-1.0) to complete 120-180 deg escape!
+    chosen2 = ctrl.apply_head_scan_result(left_clearance_m=1.90, right_clearance_m=0.70, now_s=18.0, pivot_duration_s=0.55)
+    assert chosen2 == -1.0, "Anti-ping-pong must keep previous scan direction within 15s!"
 
-    # 5. Once forced pivot finishes and corridor is clear for >=0.45s -> immediately exits back to CRUISE
-    ctrl.compute_command(clear, now_s=10.6)
-    c_exit = ctrl.compute_command(clear, now_s=11.2)
+    # 6. Once short 0.55s pivot passes and center is clear for >=0.35s -> exits promptly to CRUISE
+    ctrl.compute_command(clear, now_s=18.7)
+    c_exit = ctrl.compute_command(clear, now_s=19.2)
     assert c_exit.state == "CRUISE"
     assert abs(c_exit.cmd[2]) <= 0.18
 

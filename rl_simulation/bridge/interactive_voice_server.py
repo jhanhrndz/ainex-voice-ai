@@ -200,6 +200,9 @@ class InteractiveVoiceSimulationServer:
         self._walking_timer: float = 0.0
         self._vel_watchdog_timer: float = 0.0
         self._vel_mode_active: bool = False
+        self._walk_person_mid: int = -1
+        self._walk_person_dir: float = 1.0
+        self._walk_person_speed_mps: float = 0.18
 
         # Unified 3-Task RL Controller (Tasks 1, 2, 3) when use_rl=True
         self._rl_controller: Optional[Any] = None
@@ -321,18 +324,25 @@ class InteractiveVoiceSimulationServer:
             )
             align_feet_to_floor(self._model, self._data)
 
-            # In obstacle arenas, keep a clear 1.05m starting corridor ahead of Nelson
-            # instead of spawning 41cm from the static XML shoes, and hide the goal sphere.
+            # In obstacle arenas, populate all 4 quadrants (360-degree room) with furniture +
+            # standing & walking people while keeping a clear ~1.10m starting radius around Nelson.
             interactive_obstacle_layout = {
-                "obs_human_foot_left": [1.10, 0.22, 0.04],
-                "obs_human_foot_right": [1.10, -0.02, 0.04],
-                "obs_chair": [1.35, -0.75, 0.0],
-                "obs_table": [1.85, 0.55, 0.0],
-                "obs_box": [1.90, -0.30, 0.07],
-                "obs_bin": [2.20, 0.35, 0.13],
+                "obs_human_foot_left": [1.15, 0.24, 0.04],
+                "obs_human_foot_right": [1.15, 0.00, 0.04],
+                "obs_chair": [1.40, -0.85, 0.0],
+                "obs_table": [1.85, 0.75, 0.0],
+                "obs_box": [1.95, -0.30, 0.07],
+                "obs_bin": [2.20, 1.45, 0.13],
+                "obs_chair_2": [-1.35, 1.10, 0.0],
+                "obs_box_2": [-1.80, 0.25, 0.07],
+                "obs_bin_2": [-1.40, -1.25, 0.13],
+                "obs_person_standing": [1.55, -1.75, 0.0],
+                "obs_person_walking": [-0.85, -1.35, 0.0],
                 "nav_target": [10.0, 10.0, -5.0],
             }
             repositioned = False
+            self._walk_person_mid = -1
+            self._walk_person_dir = 1.0
             for body_name, pos in interactive_obstacle_layout.items():
                 bid = mujoco.mj_name2id(self._model, mujoco.mjtObj.mjOBJ_BODY, body_name)
                 if bid >= 0:
@@ -340,6 +350,8 @@ class InteractiveVoiceSimulationServer:
                     if mid >= 0:
                         self._data.mocap_pos[mid] = pos
                         repositioned = True
+                        if body_name == "obs_person_walking":
+                            self._walk_person_mid = mid
             if repositioned:
                 mujoco.mj_forward(self._model, self._data)
 
@@ -837,7 +849,28 @@ class InteractiveVoiceSimulationServer:
                 pulses[24] = float(self._current_head_pulses[24])
                 self._servo_model.command_pulses(pulses)
 
-            # 4. Advance actuator dynamics and MuJoCo free-base physics
+            # 4. Advance dynamic walking pedestrian (if present in obstacle arena)
+            if self._walk_person_mid >= 0:
+                p_pos = self._data.mocap_pos[self._walk_person_mid]
+                rx, ry = float(self._data.qpos[0]), float(self._data.qpos[1])
+                dist_to_robot = math.hypot(float(p_pos[0]) - rx, float(p_pos[1]) - ry)
+                # Polite pedestrian: pauses if within 0.55m of Nelson so simulation mirrors real human courtesy
+                if dist_to_robot > 0.55:
+                    new_y = float(p_pos[1]) + self._walk_person_dir * self._walk_person_speed_mps * self.dt
+                    if new_y >= 1.50:
+                        new_y = 1.50
+                        self._walk_person_dir = -1.0
+                    elif new_y <= -1.50:
+                        new_y = -1.50
+                        self._walk_person_dir = 1.0
+                    self._data.mocap_pos[self._walk_person_mid, 1] = new_y
+                    # Face walking direction (+Y -> +90 deg, -Y -> -90 deg)
+                    half_yaw = math.radians(45.0) if self._walk_person_dir > 0 else math.radians(-45.0)
+                    self._data.mocap_quat[self._walk_person_mid] = [
+                        math.cos(half_yaw), 0.0, 0.0, math.sin(half_yaw)
+                    ]
+
+            # 5. Advance actuator dynamics and MuJoCo free-base physics
             self._servo_model.step_actuators(self._data)
             mujoco.mj_step(self._model, self._data)
 

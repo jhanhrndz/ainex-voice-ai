@@ -99,8 +99,10 @@ class ExploreCommand:
     rotation_deg: float    # deg/step [-16 .. +16] (+left in GaitManager, -right)
     step_velocity: float   # [2.8 .. 3.2]
     min_distance_m: float
-    state: str = "CRUISE"            # "CRUISE" | "EVADE" | "PIVOT" | "HEAD_SCAN"
-    needs_head_scan: bool = False    # True when trapped >4.0s and humanoid neck scan is advised
+    state: str = "CRUISE"            # "CRUISE" | "YIELD" | "EVADE" | "PIVOT" | "HEAD_SCAN"
+    needs_head_scan: bool = False    # True when trapped >6.5s and humanoid neck scan is advised
+    should_pause: bool = False       # True during polite YIELD pause for crossing pedestrians
+    anti_pingpong_active: bool = False
 
     def to_tcp_line(self) -> str:
         """Format continuous velocity command for TCP server."""
@@ -110,15 +112,19 @@ class ExploreCommand:
 class ExploreSim2RealController:
     """
     Standalone Sim-to-Real Residual VFH + PPO exploration controller with a
-    wall-clock-timed 3-State Machine (`CRUISE` -> `EVADE` -> `HEAD_SCAN`):
+    wall-clock-timed 4-State Machine (`CRUISE` -> `YIELD` -> `EVADE`/`PIVOT` -> `HEAD_SCAN`):
 
     - `CRUISE`: Purposeful straight walking when the frontal corridor is clear
       (`min_center > 1.05 m`), gating PPO residual yaw so open corridors never spin.
-    - `EVADE` / `PIVOT`: Locks turn direction upon obstacle detection (no left<->right
-      oscillation on flat walls), slows down progressively (`< 0.96 m`) and pivots in
-      place (`<= 0.78 m`), exiting immediately once clear for `0.45 s` (no over-turning).
-    - `HEAD_SCAN`: Requested if evasion persists > `4.0 s` without clearing a wall/corner,
-      allowing Nelson to pause, pan servo 23 left & right, and commit to the widest exit.
+    - `YIELD`: Polite `0.90 s` pause (`parar`) when a tall obstacle / walking person steps
+      abruptly into the upper frontal band (`< 0.60 m`), letting pedestrians pass safely
+      before evading if they remain stationary.
+    - `EVADE` / `PIVOT`: Locks turn direction upon obstacle detection, slows progressively
+      (`< 0.96 m`) and pivots in place (`<= 0.78 m`), exiting promptly once `min_center > 1.12 m`
+      for `0.35 s` (no over-turning past open corridors).
+    - `HEAD_SCAN`: Requested if evasion persists > `6.5 s` without clearing a wall/corner;
+      enforces anti-ping-pong direction continuity if a second scan triggers within `15.0 s`
+      so Nelson completes full `120°-180°` corner escapes instead of oscillating IZQ <-> DER.
     """
 
     def __init__(
@@ -130,8 +136,10 @@ class ExploreSim2RealController:
         require_policy: bool = False,
         cruise_residual_scale: float = 0.15,
         evade_residual_scale: float = 0.35,
-        clear_confirm_s: float = 0.45,
-        stuck_scan_timeout_s: float = 4.0,
+        clear_confirm_s: float = 0.35,
+        stuck_scan_timeout_s: float = 6.5,
+        yield_duration_s: float = 0.90,
+        scan_memory_s: float = 15.0,
     ) -> None:
         self.model_path = Path(model_path or DEFAULT_MODEL_PATH)
         self.norm_path = Path(norm_path or DEFAULT_NORM_PATH)
@@ -140,6 +148,8 @@ class ExploreSim2RealController:
         self.evade_residual_scale = float(evade_residual_scale)
         self.clear_confirm_s = float(clear_confirm_s)
         self.stuck_scan_timeout_s = float(stuck_scan_timeout_s)
+        self.yield_duration_s = float(yield_duration_s)
+        self.scan_memory_s = float(scan_memory_s)
         self.max_range_m = float(max_range_m)
 
         self._ppo = None
@@ -157,8 +167,14 @@ class ExploreSim2RealController:
         self._evade_dir: float = 0.0
         self._evade_start_t: float = 0.0
         self._clear_since_t: Optional[float] = None
+        self._cruise_since_t: Optional[float] = None
         self._obs_confirm_count: int = 0
         self._forced_pivot_until_t: float = 0.0
+        self._yield_start_t: float = 0.0
+        self._prev_min_upper_center: Optional[float] = None
+        self._last_scan_time_t: float = -1e9
+        self._last_scan_dir: float = 0.0
+        self._last_scan_kept_dir: bool = False
 
         self._load_policy(require_policy=require_policy)
 
@@ -197,28 +213,46 @@ class ExploreSim2RealController:
         self._evade_dir = 0.0
         self._evade_start_t = 0.0
         self._clear_since_t = None
+        self._cruise_since_t = None
         self._obs_confirm_count = 0
         self._forced_pivot_until_t = 0.0
+        self._yield_start_t = 0.0
+        self._prev_min_upper_center = None
+        self._last_scan_time_t = -1e9
+        self._last_scan_dir = 0.0
+        self._last_scan_kept_dir = False
 
     def apply_head_scan_result(
         self,
         left_clearance_m: float,
         right_clearance_m: float,
         now_s: Optional[float] = None,
-        pivot_duration_s: float = 2.2,
+        pivot_duration_s: float = 0.55,
     ) -> float:
         """
-        Commit the controller to pivot decisively toward the clearest side measured
-        during a humanoid HEAD_SCAN sweep. Returns chosen direction (+1.0 LEFT, -1.0 RIGHT).
+        Commit the controller to pivot toward the clearest side measured during HEAD_SCAN.
+        If a second consecutive scan occurs within `scan_memory_s` (15s), retains the
+        previous turn direction (anti-ping-pong) so Nelson completes a full 120-180 deg
+        escape out of deep corners instead of oscillating IZQ <-> DER.
         """
         now = time.monotonic() if now_s is None else float(now_s)
-        chosen_dir = 1.0 if float(left_clearance_m) >= float(right_clearance_m) else -1.0
+        recent_scan = (now - self._last_scan_time_t) < self.scan_memory_s
+        if recent_scan and self._last_scan_dir != 0.0:
+            chosen_dir = self._last_scan_dir
+            self._last_scan_kept_dir = True
+        else:
+            chosen_dir = 1.0 if float(left_clearance_m) >= float(right_clearance_m) else -1.0
+            self._last_scan_kept_dir = False
+
+        self._last_scan_time_t = now
+        self._last_scan_dir = chosen_dir
         self.state = "EVADE"
         self._evade_dir = chosen_dir
         self._evade_start_t = now
         self._clear_since_t = None
+        self._cruise_since_t = None
         self._obs_confirm_count = 0
-        self._forced_pivot_until_t = now + max(0.5, float(pivot_duration_s))
+        self._forced_pivot_until_t = now + max(0.25, float(pivot_duration_s))
         self._prev_cmd = np.array([-0.82, 0.15 * chosen_dir, chosen_dir * 0.95], dtype=np.float32)
         return chosen_dir
 
@@ -235,7 +269,7 @@ class ExploreSim2RealController:
         deterministic: bool = True,
         now_s: Optional[float] = None,
     ) -> ExploreCommand:
-        """Compute next velocity command from 16 depth sectors using CRUISE/EVADE/HEAD_SCAN FSM."""
+        """Compute next velocity command from 16 depth sectors using CRUISE/YIELD/EVADE/HEAD_SCAN FSM."""
         now = time.monotonic() if now_s is None else float(now_s)
         sectors = np.clip(np.asarray(depth_sectors, dtype=np.float32).reshape(16), 0.0, 1.0)
         obs = np.concatenate([
@@ -248,11 +282,15 @@ class ExploreSim2RealController:
         r_lower = sectors[8:16] * self.max_range_m
         r = np.minimum(r_upper, r_lower)
 
+        min_upper_center = float(np.min(r_upper[2:6]))
         min_center = float(np.min(r[2:6]))
         min_wide = float(np.min(r[1:7]))
         min_all = float(np.min(r))
         right_score = float(np.mean(r[0:4]))
         left_score = float(np.mean(r[4:8]))
+
+        prev_upper = self._prev_min_upper_center
+        self._prev_min_upper_center = min_upper_center
 
         if self._ppo is not None:
             obs_in = self._normalize_obs(obs)
@@ -262,36 +300,71 @@ class ExploreSim2RealController:
             residual_action = np.zeros(3, dtype=np.float32)
 
         needs_head_scan = False
+        should_pause = False
         in_forced_pivot = now < self._forced_pivot_until_t
 
         # ------------------------------------------------------------------
-        # Wall-clock 3-State Machine: CRUISE -> EVADE / PIVOT -> HEAD_SCAN
+        # Wall-clock 4-State Machine: CRUISE -> YIELD -> EVADE/PIVOT -> HEAD_SCAN
         # ------------------------------------------------------------------
         if self.state == "CRUISE":
-            emergency_close = (min_center < 0.65) or (min_wide < 0.54)
-            frontal_obstacle = (min_center < 0.96) or (min_wide < 0.78)
-            if emergency_close:
-                self._obs_confirm_count = 2
-            elif frontal_obstacle:
-                self._obs_confirm_count += 1
-            else:
-                self._obs_confirm_count = 0
+            if self._cruise_since_t is None:
+                self._cruise_since_t = now
+            elif (now - self._cruise_since_t) >= 2.0:
+                # Clear sustained straight walking resets corner scan memory
+                self._last_scan_dir = 0.0
+                self._last_scan_kept_dir = False
 
-            if self._obs_confirm_count >= 2:
+            # Sudden tall obstacle / pedestrian crossing in upper frontal band -> polite YIELD pause
+            sudden_pedestrian = (
+                prev_upper is not None
+                and min_upper_center < 0.60
+                and (prev_upper - min_upper_center) >= 0.22
+            )
+            if sudden_pedestrian:
+                self.state = "YIELD"
+                self._yield_start_t = now
+                self._cruise_since_t = None
+                self._obs_confirm_count = 0
+            else:
+                emergency_close = (min_center < 0.65) or (min_wide < 0.54)
+                frontal_obstacle = (min_center < 0.96) or (min_wide < 0.78)
+                if emergency_close:
+                    self._obs_confirm_count = 2
+                elif frontal_obstacle:
+                    self._obs_confirm_count += 1
+                else:
+                    self._obs_confirm_count = 0
+
+                if self._obs_confirm_count >= 2:
+                    self.state = "EVADE"
+                    self._evade_dir = 1.0 if left_score >= right_score else -1.0
+                    self._evade_start_t = now
+                    self._clear_since_t = None
+                    self._cruise_since_t = None
+                    self._obs_confirm_count = 0
+
+        elif self.state == "YIELD":
+            if min_center > 1.05:
+                # Pedestrian passed cleanly -> resume straight CRUISE
+                self.state = "CRUISE"
+                self._cruise_since_t = now
+            elif (now - self._yield_start_t) >= self.yield_duration_s:
+                # Person/obstacle remained stationary -> transition smoothly to EVADE/PIVOT
                 self.state = "EVADE"
                 self._evade_dir = 1.0 if left_score >= right_score else -1.0
                 self._evade_start_t = now
                 self._clear_since_t = None
-                self._obs_confirm_count = 0
 
         elif self.state in ("EVADE", "HEAD_SCAN"):
-            corridor_clear = (min_center > 1.15) and (min_wide > 0.90)
+            # Exit promptly once frontal cone is open (relaxed side margin avoids corner lock)
+            corridor_clear = (min_center > 1.12) and (min_wide > 0.68)
             if corridor_clear and not in_forced_pivot:
                 if self._clear_since_t is None:
                     self._clear_since_t = now
                 elif (now - self._clear_since_t) >= self.clear_confirm_s:
                     # Immediate clean exit back to straight CRUISE (zero over-turning)
                     self.state = "CRUISE"
+                    self._cruise_since_t = now
                     self._clear_since_t = None
                     self._evade_dir = 0.0
                     if self._prev_cmd is not None:
@@ -308,6 +381,24 @@ class ExploreSim2RealController:
         # ------------------------------------------------------------------
         # Command synthesis with context-gated PPO residual
         # ------------------------------------------------------------------
+        if self.state == "YIELD":
+            should_pause = True
+            cmd = np.array([-1.0, 0.0, 0.0], dtype=np.float32)
+            self._prev_cmd = cmd.copy()
+            self._prev_action[:] = 0.0
+            return ExploreCommand(
+                cmd=cmd,
+                x_amplitude=0.0,
+                y_amplitude=0.0,
+                rotation_deg=0.0,
+                step_velocity=2.8,
+                min_distance_m=min_all,
+                state="YIELD",
+                needs_head_scan=False,
+                should_pause=True,
+                anti_pingpong_active=self._last_scan_kept_dir,
+            )
+
         if self.state == "CRUISE":
             flank_bias = float(np.clip((left_score - right_score) * 0.12, -0.10, 0.10))
             prior_cmd = np.array([0.88, 0.0, flank_bias], dtype=np.float32)
@@ -319,7 +410,7 @@ class ExploreSim2RealController:
         else:
             # EVADE or HEAD_SCAN: locked direction, progressive slowdown, early pivot
             turn_dir = self._evade_dir if self._evade_dir != 0.0 else (1.0 if left_score >= right_score else -1.0)
-            close_pivot = in_forced_pivot or (min_center <= 0.78) or (min_wide <= 0.66)
+            close_pivot = in_forced_pivot or (min_center <= 0.78) or (min_wide <= 0.64)
             if close_pivot:
                 prior_cmd = np.array([-0.82, 0.16 * turn_dir, turn_dir * 0.95], dtype=np.float32)
                 raw_cmd = np.clip(prior_cmd + 0.20 * residual_action, -1.0, 1.0).astype(np.float32)
@@ -327,7 +418,7 @@ class ExploreSim2RealController:
                 raw_cmd[0] = float(np.clip(raw_cmd[0], -0.95, -0.55))
                 reported_state = "HEAD_SCAN" if needs_head_scan else "PIVOT"
             else:
-                # Medium range (0.78m..1.15m): gentle reduced forward speed + steady locked curve
+                # Medium range (0.78m..1.12m): gentle reduced forward speed + steady locked curve
                 speed_norm = float(np.clip((min_center - 0.72) / 0.45, 0.25, 0.62))
                 prior_vx = 2.0 * speed_norm - 1.0
                 prior_cmd = np.array([prior_vx, 0.10 * turn_dir, turn_dir * 0.85], dtype=np.float32)
@@ -364,4 +455,6 @@ class ExploreSim2RealController:
             min_distance_m=min_all,
             state=reported_state,
             needs_head_scan=needs_head_scan,
+            should_pause=should_pause,
+            anti_pingpong_active=self._last_scan_kept_dir,
         )

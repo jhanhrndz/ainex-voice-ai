@@ -135,7 +135,7 @@ class AiNexNavigationEnv(gym.Env):
         self._base_torso_ipos = np.copy(self.model.body_ipos[self.base_link_id])
         self._base_floor_friction = float(self.model.geom_friction[self.floor_geom_id, 0])
 
-        # Mocap obstacle bodies
+        # Mocap obstacle bodies (original frontal props + 360-degree room props & pedestrians)
         self.obstacle_names = [
             "obs_table",
             "obs_chair",
@@ -143,6 +143,11 @@ class AiNexNavigationEnv(gym.Env):
             "obs_human_foot_right",
             "obs_box",
             "obs_bin",
+            "obs_chair_2",
+            "obs_box_2",
+            "obs_bin_2",
+            "obs_person_standing",
+            "obs_person_walking",
         ]
         self.obstacle_mocap_ids = {
             name: self.model.body_mocapid[mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, name)]
@@ -165,7 +170,7 @@ class AiNexNavigationEnv(gym.Env):
             self.lidar_ignore_geom_ids.add(self.target_geom_id)
         self.obstacle_geom_ids: Set[int] = {
             i for i in range(self.model.ngeom)
-            if self.model.geom(i).name.startswith(("geom_table", "geom_chair", "geom_foot", "geom_box", "geom_bin", "wall_"))
+            if self.model.geom(i).name.startswith(("geom_table", "geom_chair", "geom_foot", "geom_box", "geom_bin", "geom_person", "wall_"))
         }
 
         # 4. Spaces Definition
@@ -231,6 +236,7 @@ class AiNexNavigationEnv(gym.Env):
         self._turn_commit_dir = 0.0
         self._turn_commit_steps = 0
         self._prev_robot_xy = np.zeros(2, dtype=np.float64)
+        self._ped_vel = np.zeros(2, dtype=np.float64)
         self._anchor_xy = np.zeros(2, dtype=np.float64)
         self._path_length = 0.0
         self.external_depth_sectors: Optional[np.ndarray] = None
@@ -304,6 +310,40 @@ class AiNexNavigationEnv(gym.Env):
             )
             self.data.mocap_pos[self.obstacle_mocap_ids["obs_bin"]] = [bin_x, bin_y, 0.13]
             placed_obstacles.append((bin_x, bin_y, 0.50))
+
+        # 2B. 360-degree 4-quadrant props + static & walking pedestrians (explore_sim2real mode)
+        self._ped_vel = np.zeros(2, dtype=np.float64)
+        extra_props = ("obs_chair_2", "obs_box_2", "obs_bin_2", "obs_person_standing", "obs_person_walking")
+        if self.task_mode == "explore_sim2real":
+            if "obs_chair_2" in self.obstacle_mocap_ids:
+                cx, cy = _place_clear(-2.10, -0.95, lambda: self.np_random.uniform(0.55, 1.85), 0.70)
+                self.data.mocap_pos[self.obstacle_mocap_ids["obs_chair_2"]] = [cx, cy, 0.0]
+                placed_obstacles.append((cx, cy, 0.60))
+            if "obs_box_2" in self.obstacle_mocap_ids:
+                bx, by = _place_clear(-2.10, -0.95, lambda: self.np_random.uniform(-1.60, 0.40), 0.65)
+                self.data.mocap_pos[self.obstacle_mocap_ids["obs_box_2"]] = [bx, by, 0.07]
+                placed_obstacles.append((bx, by, 0.55))
+            if "obs_bin_2" in self.obstacle_mocap_ids:
+                nx, ny = _place_clear(-1.90, 0.50, lambda: self.np_random.uniform(-2.00, -1.05), 0.65)
+                self.data.mocap_pos[self.obstacle_mocap_ids["obs_bin_2"]] = [nx, ny, 0.13]
+                placed_obstacles.append((nx, ny, 0.55))
+            if "obs_person_standing" in self.obstacle_mocap_ids:
+                px, py = _place_clear(0.85, 2.00, lambda: self.np_random.choice([-1.55, 1.55]) + self.np_random.uniform(-0.25, 0.25), 0.75)
+                self.data.mocap_pos[self.obstacle_mocap_ids["obs_person_standing"]] = [px, py, 0.0]
+                placed_obstacles.append((px, py, 0.65))
+            if "obs_person_walking" in self.obstacle_mocap_ids:
+                wx, wy = _place_clear(-1.35, 1.35, lambda: self.np_random.choice([-1.55, 1.55]), 0.75)
+                if math.hypot(wx, wy) < 1.15:
+                    wx, wy = -1.10, -1.45
+                self.data.mocap_pos[self.obstacle_mocap_ids["obs_person_walking"]] = [wx, wy, 0.0]
+                ped_speed = float(self.np_random.uniform(0.15, 0.22))
+                ped_dir_y = 1.0 if wy < 0.0 else -1.0
+                self._ped_vel = np.array([0.0, ped_dir_y * ped_speed], dtype=np.float64)
+        else:
+            # Keep goal-reaching mode identical to its verified benchmark distribution
+            for pname in extra_props:
+                if pname in self.obstacle_mocap_ids:
+                    self.data.mocap_pos[self.obstacle_mocap_ids[pname]] = [10.0, 10.0, -5.0]
 
         # 3. Place Navigation Target (Goal) 1.0m to 2.0m away, guaranteed clear of all obstacles
         if self.task_mode == "explore_sim2real":
@@ -500,7 +540,20 @@ class AiNexNavigationEnv(gym.Env):
         # 2. Execute 5 Low-Level Locomotion Steps (50 Hz) = 1 Navigation Step (10 Hz)
         has_collided = False
         arm_scale = min(1.2, max(0.0, x_amp / 0.020))
+        ped_mid = self.obstacle_mocap_ids.get("obs_person_walking", -1) if self.task_mode == "explore_sim2real" else -1
         for _ in range(self.n_loco_steps):
+            if ped_mid >= 0 and np.linalg.norm(self._ped_vel) > 1e-4:
+                p_pos = self.data.mocap_pos[ped_mid]
+                rx, ry = float(self.data.qpos[0]), float(self.data.qpos[1])
+                if math.hypot(float(p_pos[0]) - rx, float(p_pos[1]) - ry) > 0.55:
+                    ny = float(p_pos[1]) + float(self._ped_vel[1]) * self.loco_dt
+                    if ny >= 1.65:
+                        ny = 1.65
+                        self._ped_vel[1] = -abs(self._ped_vel[1])
+                    elif ny <= -1.65:
+                        ny = -1.65
+                        self._ped_vel[1] = abs(self._ped_vel[1])
+                    self.data.mocap_pos[ped_mid, 1] = ny
             nominal_pulses = self.gait_manager.step(self.loco_dt)
             phi = self.gait_manager._phase
             # Biomechanical anti-phase arm swing in cos(phi) (matches leg stride phase, scaled by stride)

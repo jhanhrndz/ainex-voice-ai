@@ -137,9 +137,10 @@ def _espera_interrumpible(duracion_s):
 def _ejecutar_escaneo_cabeza(reader, depth_bridge, explore_ctrl):
     """
     Escaneo humanoide pausado (~3.5 s) con el servo 23 (izquierda -> derecha -> centro)
-    para encontrar la salida más abierta cuando el frente lleva >4 s bloqueado.
+    compensando el pitch lateral (-21.9°) para encontrar la salida más abierta cuando
+    el frente lleva >6.5 s bloqueado.
     """
-    print("👀 [EXPLORA RL] Obstáculo persistente (>4s): escaneando izquierda y derecha...")
+    print("👀 [EXPLORA RL] Obstáculo persistente (>6.5s): escaneando izquierda y derecha...")
     robot_client.enviar_comando("parar")
     if not _espera_interrumpible(0.35):
         return False
@@ -149,7 +150,7 @@ def _ejecutar_escaneo_cabeza(reader, depth_bridge, explore_ctrl):
         for _ in range(2):
             rgb, _ = reader.get_latest_frame()
             if rgb is not None:
-                lecturas.append(depth_bridge.estimate_static_clearance(rgb))
+                lecturas.append(depth_bridge.estimate_static_clearance(rgb, lateral_scan=True))
             if not _espera_interrumpible(0.15):
                 return None
         return float(sum(lecturas) / len(lecturas)) if lecturas else 0.5
@@ -179,14 +180,16 @@ def _ejecutar_escaneo_cabeza(reader, depth_bridge, explore_ctrl):
     depth_bridge.reset()
     chosen = explore_ctrl.apply_head_scan_result(left_clear, right_clear)
     lado = "IZQUIERDA" if chosen > 0 else "DERECHA"
-    print(f"🧭 [ESCANEO CABEZA] Izq={left_clear:.2f}m | Der={right_clear:.2f}m → Salida elegida: {lado}")
+    nota = " (continuando giro anti-bucle)" if getattr(explore_ctrl, "_last_scan_kept_dir", False) else ""
+    print(f"🧭 [ESCANEO CABEZA] Izq={left_clear:.2f}m | Der={right_clear:.2f}m → Salida elegida: {lado}{nota}")
     return True
 
 
 def hilo_exploracion():
     """
     Exploración autónoma Sim-to-Real mediante visión monocular (ONNX + mediana 3 frames)
-    y máquina de estados CRUISE -> EVADE -> HEAD_SCAN + Residual PPO. Sin fallback Ollama.
+    y máquina de estados CRUISE -> YIELD -> EVADE/PIVOT -> HEAD_SCAN + Residual PPO.
+    Sin fallback a Ollama VLM.
     """
     print(f"🚀 [EXPLORACIÓN RL] Iniciando pipeline Sim-to-Real (DepthBackend='{DEPTH_BACKEND}')...")
     try:
@@ -213,8 +216,9 @@ def hilo_exploracion():
     time.sleep(0.25)  # Esperar a que la cámara estabilice tras el tilt a -17°
 
     try:
-        control_period = 0.10  # Máximo 10 Hz (se adapta automáticamente a ~4.3 Hz con Depth Anything V2)
+        control_period = 0.14  # Máximo ~7 Hz (deja margen de CPU para Whisper con midas_orion)
         step_log_counter = 0
+        en_pausa_yield = False
         while modo_exploracion_evento.is_set() and not detener_evento.is_set():
             t0 = time.perf_counter()
             rgb, _ = reader.get_latest_frame()
@@ -226,11 +230,22 @@ def hilo_exploracion():
             ecmd = explore_ctrl.compute_command(depth_res.sectors, deterministic=True)
 
             if ecmd.needs_head_scan:
+                en_pausa_yield = False
                 if not _ejecutar_escaneo_cabeza(reader, depth_bridge, explore_ctrl):
                     break
                 continue
 
-            robot_client.enviar_comando(ecmd.to_tcp_line())
+            if ecmd.should_pause:
+                if not en_pausa_yield:
+                    print(
+                        f"🧍 [EXPLORA RL | YIELD] Persona/obstáculo cercano ({ecmd.min_distance_m:.2f}m), "
+                        "cediendo el paso..."
+                    )
+                    robot_client.enviar_comando("parar")
+                    en_pausa_yield = True
+            else:
+                en_pausa_yield = False
+                robot_client.enviar_comando(ecmd.to_tcp_line())
 
             step_log_counter += 1
             if step_log_counter % 10 == 0:

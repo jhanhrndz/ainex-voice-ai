@@ -16,6 +16,10 @@
     <material name="cardboard" rgba="0.72 0.58 0.38 1.0" specular="0.1" shininess="0.1"/>
     <material name="plastic_bin" rgba="0.20 0.45 0.65 1.0" specular="0.5" shininess="0.4"/>
     <material name="arena_wall" rgba="0.30 0.34 0.40 0.8"/>
+    <material name="denim_pants" rgba="0.18 0.28 0.44 1.0" specular="0.15" shininess="0.15"/>
+    <material name="shirt_stand" rgba="0.72 0.28 0.24 1.0" specular="0.1" shininess="0.1"/>
+    <material name="shirt_walk" rgba="0.24 0.56 0.42 1.0" specular="0.1" shininess="0.1"/>
+    <material name="skin_tone" rgba="0.82 0.66 0.54 1.0" specular="0.1" shininess="0.1"/>
   </asset>
 
   <worldbody>
@@ -82,6 +86,44 @@
     <!-- 5. PAPELERA CILINDRICA (Wastebasket: r=11cm, h=26cm) -->
     <body name="obs_bin" mocap="true" pos="1.80 0.40 0.13">
       <geom name="geom_bin" type="cylinder" size="0.11 0.13" material="plastic_bin"/>
+    </body>
+
+    <!-- 6. MUEBLES ADICIONALES EN LOS OTROS CUADRANTES (Arena 360 grados) -->
+    <body name="obs_chair_2" mocap="true" pos="-1.35 1.10 0">
+      <geom name="geom_chair2_seat" type="box" size="0.19 0.19 0.015" pos="0 0 0.44" material="wood"/>
+      <geom name="geom_chair2_back" type="box" size="0.015 0.19 0.18" pos="0.175 0 0.62" material="wood"/>
+      <geom name="geom_chair2_leg_fl" type="cylinder" size="0.016 0.22" pos=" 0.16  0.16 0.22" material="metal_chrome"/>
+      <geom name="geom_chair2_leg_fr" type="cylinder" size="0.016 0.22" pos=" 0.16 -0.16 0.22" material="metal_chrome"/>
+      <geom name="geom_chair2_leg_bl" type="cylinder" size="0.016 0.22" pos="-0.16  0.16 0.22" material="metal_chrome"/>
+      <geom name="geom_chair2_leg_br" type="cylinder" size="0.016 0.22" pos="-0.16 -0.16 0.22" material="metal_chrome"/>
+    </body>
+
+    <body name="obs_box_2" mocap="true" pos="-1.80 0.25 0.07">
+      <geom name="geom_box_2" type="box" size="0.12 0.11 0.07" material="cardboard"/>
+    </body>
+
+    <body name="obs_bin_2" mocap="true" pos="-1.40 -1.25 0.13">
+      <geom name="geom_bin_2" type="cylinder" size="0.11 0.13" material="plastic_bin"/>
+    </body>
+
+    <!-- 7. PERSONA DE PIE (Standing Human Obstacle: shoes + legs/trousers + torso + head) -->
+    <body name="obs_person_standing" mocap="true" pos="1.55 -1.75 0">
+      <geom name="geom_person_stand_shoe_l" type="box" size="0.12 0.045 0.04" pos="0.03 0.11 0.04" material="shoe_leather"/>
+      <geom name="geom_person_stand_shoe_r" type="box" size="0.12 0.045 0.04" pos="0.03 -0.11 0.04" material="shoe_leather"/>
+      <geom name="geom_person_stand_leg_l" type="cylinder" size="0.062 0.38" pos="0 0.11 0.46" material="denim_pants"/>
+      <geom name="geom_person_stand_leg_r" type="cylinder" size="0.062 0.38" pos="0 -0.11 0.46" material="denim_pants"/>
+      <geom name="geom_person_stand_torso" type="box" size="0.11 0.19 0.29" pos="0 0 1.13" material="shirt_stand"/>
+      <geom name="geom_person_stand_head" type="sphere" size="0.10" pos="0 0 1.54" material="skin_tone"/>
+    </body>
+
+    <!-- 8. PERSONA CAMINANDO (Dynamic Pedestrian Obstacle moving smoothly across room) -->
+    <body name="obs_person_walking" mocap="true" pos="-0.85 -1.25 0">
+      <geom name="geom_person_walk_shoe_l" type="box" size="0.12 0.045 0.04" pos="0.03 0.11 0.04" material="shoe_leather"/>
+      <geom name="geom_person_walk_shoe_r" type="box" size="0.12 0.045 0.04" pos="0.03 -0.11 0.04" material="shoe_leather"/>
+      <geom name="geom_person_walk_leg_l" type="cylinder" size="0.062 0.38" pos="0 0.11 0.46" material="denim_pants"/>
+      <geom name="geom_person_walk_leg_r" type="cylinder" size="0.062 0.38" pos="0 -0.11 0.46" material="denim_pants"/>
+      <geom name="geom_person_walk_torso" type="box" size="0.11 0.19 0.29" pos="0 0 1.13" material="shirt_walk"/>
+      <geom name="geom_person_walk_head" type="sphere" size="0.10" pos="0 0 1.54" material="skin_tone"/>
     </body>
 
     <!-- TARGET GOAL VISUAL MARKER (Green Transparent Sphere for Navigation Target) -->

@@ -31,38 +31,38 @@ def test_floor_plane_masking_clears_empty_floor():
 
 def test_obstacle_detection_column_ordering_and_bands():
     """Verify obstacle on the left side of image maps to high sector index (+yaw = left)."""
-    bridge = DepthPerceptionBridge(backend="midas_orion", lazy_load=True, iir_alpha=1.0)
+    bridge = DepthPerceptionBridge(backend="depth_anything_metric", lazy_load=True, iir_alpha=1.0)
     h, w = 256, 256
     depth_map = np.full((h, w), 2.0, dtype=np.float32)
 
-    # Place close obstacle (0.50m) on LEFT side of image (cols 0..32) in lower band (rows 150..210)
-    depth_map[150:210, 0:32] = 0.50
+    # Place close obstacle (0.40m) on LEFT side of image (cols 0..32) in lower band (rows 150..210)
+    depth_map[150:210, 0:32] = 0.40
 
     sectors = bridge.extract_16_sectors(depth_map, apply_floor_mask=True)
     # Lower band = sectors[8:16], image left column = sector 7 (+yaw left) -> index 15
-    assert sectors[15] == pytest.approx(0.25, abs=0.02)
+    assert sectors[15] == pytest.approx(0.20, abs=0.02)
     # Right side (sector 8) and upper band (sector 7) should remain clear
     assert sectors[8] > 0.95
     assert sectors[7] > 0.95
 
 
 def test_temporal_iir_smoothing():
-    """Verify ORION-style temporal IIR filter smooths abrupt frame-to-frame depth jumps."""
+    """Verify ORION-style temporal IIR filter smooths gradual frame-to-frame depth changes (>0.60m)."""
     bridge = DepthPerceptionBridge(backend="midas_orion", lazy_load=True, iir_alpha=0.5)
     h, w = 128, 128
     clear_map = np.full((h, w), 2.0, dtype=np.float32)
-    obs_map = np.full((h, w), 0.40, dtype=np.float32)
+    obs_map = np.full((h, w), 0.80, dtype=np.float32)  # 0.40 normalized (>0.60m pedestrian bypass)
 
     s1 = bridge.extract_16_sectors(clear_map, apply_floor_mask=False)
     assert np.allclose(s1, 1.0)
 
     s2 = bridge.extract_16_sectors(obs_map, apply_floor_mask=False)
-    # 0.5 * 0.20 + 0.5 * 1.0 = 0.60
-    assert np.allclose(s2, 0.60, atol=1e-3)
+    # 0.5 * 0.40 + 0.5 * 1.0 = 0.70
+    assert np.allclose(s2, 0.70, atol=1e-3)
 
     bridge.reset()
     s3 = bridge.extract_16_sectors(obs_map, apply_floor_mask=False)
-    assert np.allclose(s3, 0.20, atol=1e-3)
+    assert np.allclose(s3, 0.40, atol=1e-3)
 
 
 def test_median_filter_rejects_isolated_stride_glitch():
@@ -74,13 +74,32 @@ def test_median_filter_rejects_isolated_stride_glitch():
 
     bridge.extract_16_sectors(clear_map, apply_floor_mask=False)
     bridge.extract_16_sectors(clear_map, apply_floor_mask=False)
-    # Single isolated glitch frame -> median([1.0, 1.0, 0.18]) == 1.0 (rejected!)
-    s_glitch = bridge.extract_16_sectors(glitch_map, apply_floor_mask=False)
-    assert np.allclose(s_glitch, 1.0, atol=1e-3), f"1-frame glitch should be rejected: {s_glitch}"
+    # Single isolated glitch frame in LOWER band -> median([1.0, 1.0, 0.18]) == 1.0 (rejected!)
+    lower_glitch_map = clear_map.copy()
+    lower_glitch_map[int(h * 0.56) : int(h * 0.86), :] = 0.36
+    s_glitch = bridge.extract_16_sectors(lower_glitch_map, apply_floor_mask=False)
+    assert np.allclose(s_glitch[8:16], 1.0, atol=1e-3), f"1-frame lower glitch should be rejected: {s_glitch[8:16]}"
 
     # Persistent real obstacle on 2nd consecutive frame -> median([1.0, 0.18, 0.18]) == 0.18 (detected!)
-    s_real = bridge.extract_16_sectors(glitch_map, apply_floor_mask=False)
-    assert np.allclose(s_real, 0.18, atol=1e-3), f"2-frame obstacle should be detected: {s_real}"
+    s_real = bridge.extract_16_sectors(lower_glitch_map, apply_floor_mask=False)
+    assert np.allclose(s_real[8:16], 0.18, atol=1e-3), f"2-frame lower obstacle should be detected: {s_real[8:16]}"
+
+
+def test_upper_band_fast_brake_bypass_for_sudden_pedestrian():
+    """Verify a sudden close person (<0.60m) in upper frontal band bypasses 3-frame median in 1 frame."""
+    bridge = DepthPerceptionBridge(backend="depth_anything_metric", lazy_load=True, iir_alpha=0.65, median_window=3)
+    h, w = 64, 64
+    clear_map = np.full((h, w), 2.0, dtype=np.float32)
+    bridge.extract_16_sectors(clear_map, apply_floor_mask=False)
+    bridge.extract_16_sectors(clear_map, apply_floor_mask=False)
+
+    # Person's legs suddenly appear at 0.45m in upper frontal band (rows 22%..56%, center cols)
+    ped_map = clear_map.copy()
+    ped_map[int(h * 0.22) : int(h * 0.56), int(w * 0.30) : int(w * 0.70)] = 0.45
+    s_ped = bridge.extract_16_sectors(ped_map, apply_floor_mask=False)
+    assert float(np.min(s_ped[2:6]) * bridge.max_range_m) <= 0.48, (
+        f"Upper-band sudden pedestrian should trigger 1-frame fast brake, got {s_ped[2:6]*2}"
+    )
 
 
 def test_flat_wall_foreground_occlusion_not_erased_as_floor():

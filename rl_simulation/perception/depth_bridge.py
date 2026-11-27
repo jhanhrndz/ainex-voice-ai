@@ -42,6 +42,7 @@ BACKEND_SPECS = {
         "input_size": (224, 224),
         "inv_scale_a": 0.474109,
         "inv_bias_b": 0.077994,
+        "default_floor_margin": 0.84,
     },
     "midas_orion": {
         "repo_id": "Heliosoph/midas-small-onnx",
@@ -49,6 +50,7 @@ BACKEND_SPECS = {
         "input_size": (256, 256),
         "inv_scale_a": 0.003185,
         "inv_bias_b": -0.028492,
+        "default_floor_margin": 0.74,
     },
 }
 
@@ -182,7 +184,7 @@ class DepthPerceptionBridge:
         camera_height_m: float = 0.338,
         camera_tilt_deg: float = -26.8,
         camera_fovy_deg: float = 60.0,
-        floor_margin_ratio: float = 0.84,
+        floor_margin_ratio: Optional[float] = None,
         lazy_load: bool = True,
         model_path: Optional[Path] = None,
         ort_threads: int = 4,
@@ -199,7 +201,11 @@ class DepthPerceptionBridge:
         self.camera_height_m = float(camera_height_m)
         self.camera_tilt_rad = math.radians(float(camera_tilt_deg))
         self.camera_fovy_rad = math.radians(float(camera_fovy_deg))
-        self.floor_margin_ratio = float(floor_margin_ratio)
+        self.floor_margin_ratio = (
+            float(floor_margin_ratio)
+            if floor_margin_ratio is not None
+            else float(self.spec.get("default_floor_margin", 0.84))
+        )
         self.model_path = Path(model_path) if model_path is not None else None
         self.ort_threads = int(ort_threads)
         self.median_window = max(1, int(median_window))
@@ -208,7 +214,7 @@ class DepthPerceptionBridge:
         self._input_name: str = ""
         self._prev_sectors: Optional[np.ndarray] = None
         self._sector_history: Deque[np.ndarray] = deque(maxlen=self.median_window)
-        self._floor_profile_cache: dict[int, np.ndarray] = {}
+        self._floor_profile_cache: dict[tuple[int, float], np.ndarray] = {}
 
         if not lazy_load:
             self._ensure_session()
@@ -247,12 +253,14 @@ class DepthPerceptionBridge:
         self._input_name = self._session.get_inputs()[0].name
         logger.info("Loaded ONNX depth backend '%s' from %s", self.backend, onnx_file)
 
-    def _get_expected_floor_depth(self, height: int) -> np.ndarray:
+    def _get_expected_floor_depth(self, height: int, tilt_rad: Optional[float] = None) -> np.ndarray:
         """
         Compute expected distance (m) to an unobstructed flat floor for each image row.
         Rows pointing at or above the horizon return +inf (no floor intersection).
         """
-        cached = self._floor_profile_cache.get(height)
+        eff_tilt = self.camera_tilt_rad if tilt_rad is None else float(tilt_rad)
+        cache_key = (height, round(eff_tilt, 4))
+        cached = self._floor_profile_cache.get(cache_key)
         if cached is not None:
             return cached
 
@@ -260,12 +268,12 @@ class DepthPerceptionBridge:
         rows = np.arange(height, dtype=np.float32)
         # Normalized vertical coordinate: +1 at top edge, -1 at bottom edge
         v_norm = 1.0 - 2.0 * (rows + 0.5) / float(height)
-        pixel_pitch = self.camera_tilt_rad + np.arctan(v_norm * tan_half_fovy)
+        pixel_pitch = eff_tilt + np.arctan(v_norm * tan_half_fovy)
 
         floor_dist = np.full(height, np.inf, dtype=np.float32)
         downward = pixel_pitch < -0.05
         floor_dist[downward] = self.camera_height_m / np.sin(-pixel_pitch[downward])
-        self._floor_profile_cache[height] = floor_dist
+        self._floor_profile_cache[cache_key] = floor_dist
         return floor_dist
 
     def preprocess(self, rgb_uint8: np.ndarray) -> np.ndarray:
@@ -312,13 +320,13 @@ class DepthPerceptionBridge:
 
         if apply_floor_mask:
             floor_profile = self._get_expected_floor_depth(h)[:, None]
-            # Unobstructed flat floor tracks `floor_profile` within [floor_margin_ratio, 1.32].
-            # When a flat/featureless vertical wall fills the foreground (fp <= 0.95m), relative
-            # monocular models shift its depth slightly beyond the floor plane (e.g. 0.70..1.25m);
-            # flagging foreground pixels > 1.32*fp prevents erasing flat walls as "floor".
+            # Unobstructed flat floor tracks `floor_profile` within [floor_margin_ratio, 1.42].
+            # When a flat/featureless vertical wall fills the close foreground (fp <= 0.80m),
+            # relative monocular models shift its depth beyond the floor plane; flagging pixels
+            # > 1.42*fp prevents erasing flat walls as "floor" while avoiding midas_orion open-floor noise.
             fg_wall_occluded = (
-                (floor_profile <= 0.95)
-                & (work > 1.32 * floor_profile)
+                (floor_profile <= 0.80)
+                & (work > 1.42 * floor_profile)
                 & (work < self.max_range_m * 0.98)
             )
             is_floor = (work >= (self.floor_margin_ratio * floor_profile)) & (~fg_wall_occluded)
@@ -354,22 +362,55 @@ class DepthPerceptionBridge:
         if self.median_window >= 3 and len(self._sector_history) == self.median_window:
             filtered = np.median(np.stack(self._sector_history, axis=0), axis=0).astype(np.float32)
         else:
-            filtered = sectors
+            filtered = sectors.copy()
+
+        # Fast-brake bypass on UPPER frontal band (sectors 2..5: human legs/torso, never flat floor):
+        # if a moving person steps abruptly within <0.60m, react in 1 frame without median/IIR lag.
+        urgent_upper_thresh = 0.60 / self.max_range_m
+        urgent_upper = np.zeros(16, dtype=bool)
+        for s in range(2, 6):
+            if sectors[s] < urgent_upper_thresh:
+                filtered[s] = min(float(filtered[s]), float(sectors[s]))
+                urgent_upper[s] = True
 
         # Temporal IIR smoothing (ORION anti-flicker filter)
         if self._prev_sectors is None:
             smoothed = filtered
         else:
             smoothed = self.iir_alpha * filtered + (1.0 - self.iir_alpha) * self._prev_sectors
+            if np.any(urgent_upper):
+                smoothed[urgent_upper] = np.minimum(smoothed[urgent_upper], sectors[urgent_upper])
         self._prev_sectors = smoothed.copy()
         return smoothed.astype(np.float32)
 
-    def estimate_static_clearance(self, rgb_uint8: np.ndarray) -> float:
+    def estimate_static_clearance(
+        self,
+        rgb_uint8: np.ndarray,
+        lateral_scan: bool = True,
+    ) -> float:
         """
         Stateless frontal clearance measurement (meters) for humanoid HEAD_SCAN sweeps.
         Does not mutate temporal median/IIR filter state.
+
+        When `lateral_scan=True` (head panned +-60 deg), compensates for the torso's forward
+        lean rotating into lateral roll (effective world pitch rises from -26.8 deg to -21.9 deg)
+        and evaluates upper-to-mid frontal rows without strict foreground wall-occlusion clamping.
         """
         depth_m = self.estimate_depth_map(rgb_uint8)
+        h, w = depth_m.shape[:2]
+        work = np.clip(depth_m.astype(np.float32), self.min_range_m, self.max_range_m).copy()
+
+        if lateral_scan:
+            lat_pitch_rad = math.radians(-21.9)
+            floor_profile = self._get_expected_floor_depth(h, tilt_rad=lat_pitch_rad)[:, None]
+            is_floor = work >= (self.floor_margin_ratio * floor_profile)
+            work[is_floor] = self.max_range_m
+            # Focus on upper-mid rows (22%..68%) to read real room exits cleanly despite +-8.5 deg roll
+            band = work[int(h * 0.22) : int(h * 0.68), int(w * 0.25) : int(w * 0.75)]
+            if band.size == 0:
+                return self.max_range_m
+            return float(np.clip(np.percentile(band, 15), self.min_range_m, self.max_range_m))
+
         saved_prev = None if self._prev_sectors is None else self._prev_sectors.copy()
         saved_hist = list(self._sector_history)
         try:
