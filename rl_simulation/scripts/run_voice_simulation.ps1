@@ -152,7 +152,7 @@ try {
 
     # 4. Probe loopback TCP socket
     Write-Host "[PROBE] Waiting for simulation server to listen on 127.0.0.1:$Port..." -NoNewline -ForegroundColor Yellow
-    $MaxWaitSeconds = 15
+    $MaxWaitSeconds = 45
     $Stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     $ServerListening = $false
 
