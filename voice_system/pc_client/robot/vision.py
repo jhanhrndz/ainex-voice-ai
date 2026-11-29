@@ -6,9 +6,10 @@ import urllib.request
 import numpy as np
 from config.settings import DIR_IP
 try:
-    from config.settings import CAMERA_PORT
+    from config.settings import CAMERA_PORT, ROBOT_BACKEND
 except ImportError:
     CAMERA_PORT = 8080
+    ROBOT_BACKEND = "physical"
 
 class RobotVision:
     def __init__(self, controlador):
@@ -90,6 +91,9 @@ class RobotVision:
                 if detener_evento.is_set():
                     return None
                 self.controlador.mover_camara(pos)
+                if ROBOT_BACKEND == "physical":
+                    # Margen extra para el giro suave físico (1100ms) del servo 23
+                    time.sleep(0.55)
                 nombre = os.path.join(carpeta_exploracion, f"imagen_{i+1}.jpg")
                 
                 ruta = self.tomar_foto(nombre)

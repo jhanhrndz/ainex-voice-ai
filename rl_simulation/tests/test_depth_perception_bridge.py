@@ -136,29 +136,35 @@ def test_direct_metric_floor_anchoring_and_vertical_wall_guard():
 
 
 def test_depth_anything_metric_hypersim_onnx_inference_on_synthetic_frame():
-    """Smoke test true Depth-Anything-V2-Metric-Hypersim-Small ONNX CPU inference (0 VRAM)."""
+    """Smoke test true Depth-Anything-V2-Metric-Hypersim-Small ONNX inference (CUDA or CPU)."""
     bridge = DepthPerceptionBridge(backend="depth_anything_metric", lazy_load=False)
-    rgb = np.full((240, 320, 3), 120, dtype=np.uint8)
-    result = bridge.process_frame(rgb)
+    try:
+        rgb = np.full((240, 320, 3), 120, dtype=np.uint8)
+        result = bridge.process_frame(rgb)
 
-    assert result.sectors.shape == (16,)
-    assert np.all(result.sectors >= 0.0)
-    assert np.all(result.sectors <= 1.0)
-    assert result.latency_ms < 1500.0
-    assert result.backend == "depth_anything_metric"
+        assert result.sectors.shape == (16,)
+        assert np.all(result.sectors >= 0.0)
+        assert np.all(result.sectors <= 1.0)
+        assert result.latency_ms < 1500.0
+        assert result.backend == "depth_anything_metric"
+    finally:
+        bridge.close()
 
 
 def test_midas_orion_onnx_inference_on_synthetic_frame():
-    """Smoke test real ONNX CPU inference with midas_orion backend (0 VRAM)."""
+    """Smoke test real ONNX inference with midas_orion backend (CUDA or CPU)."""
     bridge = DepthPerceptionBridge(backend="midas_orion", lazy_load=False)
-    rgb = np.full((240, 320, 3), 120, dtype=np.uint8)
-    result = bridge.process_frame(rgb)
+    try:
+        rgb = np.full((240, 320, 3), 120, dtype=np.uint8)
+        result = bridge.process_frame(rgb)
 
-    assert result.sectors.shape == (16,)
-    assert np.all(result.sectors >= 0.0)
-    assert np.all(result.sectors <= 1.0)
-    assert result.latency_ms < 1000.0
-    assert result.backend == "midas_orion"
+        assert result.sectors.shape == (16,)
+        assert np.all(result.sectors >= 0.0)
+        assert np.all(result.sectors <= 1.0)
+        assert result.latency_ms < 1000.0
+        assert result.backend == "midas_orion"
+    finally:
+        bridge.close()
 
 
 def test_latest_http_frame_reader_lifecycle():
@@ -222,3 +228,50 @@ def test_depth_bridge_env_calibration_overrides(monkeypatch):
     assert bridge.depth_scale_factor == pytest.approx(0.85)
     assert bridge.camera_tilt_rad == pytest.approx(math.radians(-24.0))
     assert bridge.floor_margin_ratio == pytest.approx(0.77)
+
+
+def test_depth_bridge_device_selection_depth_map_and_close():
+    """Verify CPU device override, return_depth_map=True, active_provider reporting, and close() cleanup."""
+    bridge = DepthPerceptionBridge(backend="midas_orion", device="cpu", lazy_load=False)
+    try:
+        assert bridge.active_provider == "CPU"
+        rgb = np.full((240, 320, 3), 100, dtype=np.uint8)
+        res_no_map = bridge.process_frame(rgb, return_depth_map=False)
+        assert res_no_map.depth_map is None
+
+        res_with_map = bridge.process_frame(rgb, return_depth_map=True)
+        assert res_with_map.depth_map is not None
+        assert res_with_map.depth_map.ndim == 2
+        assert np.all(res_with_map.depth_map >= bridge.min_range_m - 1e-4)
+        assert np.all(res_with_map.depth_map <= bridge.max_range_m + 1e-4)
+    finally:
+        bridge.close()
+    assert bridge.active_provider == "UNLOADED"
+
+
+def test_explore_hud_render_with_and_without_heatmap():
+    """Verify render_hud_frame renders cleanly in both 640x480 and 880x480 (with depth heatmap) modes."""
+    from rl_simulation.perception.explore_hud import HudTelemetry, render_hud_frame
+
+    rgb = np.full((480, 640, 3), 90, dtype=np.uint8)
+    depth_map = np.linspace(0.3, 2.0, 210 * 280, dtype=np.float32).reshape(210, 280)
+    telem = HudTelemetry(
+        sectors=np.full(16, 0.75, dtype=np.float32),
+        state="CRUISE",
+        cmd_vx=0.5,
+        cmd_w=0.0,
+        min_dist_m=1.50,
+        latency_ms=19.2,
+        floor_scale=0.17,
+        provider="CUDA",
+        depth_map=depth_map,
+    )
+
+    frame_no_map = render_hud_frame(rgb, telemetry=telem, show_heatmap=False, hud_fps=24.0)
+    assert frame_no_map.shape == (480, 640, 3)
+
+    frame_with_map = render_hud_frame(rgb, telemetry=telem, show_heatmap=True, hud_fps=24.0)
+    assert frame_with_map.shape == (480, 880, 3)
+
+    frame_wait = render_hud_frame(rgb, telemetry=None, show_heatmap=True, hud_fps=0.0)
+    assert frame_wait.shape == (480, 880, 3)

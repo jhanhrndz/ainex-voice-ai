@@ -31,9 +31,13 @@ param(
     [string]$CameraTopic = "/camera/image_raw",
     [ValidateSet("depth_anything_metric", "depth_anything_relative", "midas_orion")]
     [string]$DepthBackend = "depth_anything_metric",
+    [ValidateSet("auto", "cuda", "cpu")]
+    [string]$DepthDevice = "auto",
     [double]$DepthScale = 1.0,
     [string]$CameraTiltDeg = "-18.0",
     [string]$FloorMargin = "",
+    [switch]$NoHUD,
+    [switch]$NoHeatmap,
     [switch]$DryRun,
     [switch]$TestHeadScan,
     [switch]$SkipPreflight
@@ -93,7 +97,10 @@ $env:ROBOT_PORT = "$Port"
 $env:CAMERA_PORT = "$CameraPort"
 $env:CAMERA_TOPIC = $CameraTopic
 $env:DEPTH_BACKEND = $DepthBackend
+$env:DEPTH_DEVICE = $DepthDevice
 $env:DEPTH_SCALE_FACTOR = "$DepthScale"
+$env:EXPLORE_SHOW_HUD = if ($NoHUD) { "0" } else { "1" }
+$env:EXPLORE_HUD_HEATMAP = if ($NoHeatmap) { "0" } else { "1" }
 if (-not [string]::IsNullOrWhiteSpace($CameraTiltDeg)) {
     $env:DEPTH_CAMERA_TILT_DEG = $CameraTiltDeg
 }
@@ -105,14 +112,41 @@ Write-Host "[SETUP] Python Venv   : $VenvPython" -ForegroundColor Green
 Write-Host "[SETUP] Backend Mode  : ROBOT_BACKEND='physical'" -ForegroundColor Green
 Write-Host "[SETUP] Robot TCP     : ${RobotIP}:${Port}" -ForegroundColor Green
 Write-Host "[SETUP] Robot Camera  : http://${RobotIP}:${CameraPort} (topic=$CameraTopic)" -ForegroundColor Green
-Write-Host "[SETUP] Depth Backend : $DepthBackend (DepthScale=$DepthScale)" -ForegroundColor Green
+Write-Host "[SETUP] Depth Backend : $DepthBackend (Device=$DepthDevice, DepthScale=$DepthScale)" -ForegroundColor Green
+Write-Host "[SETUP] Explore HUD   : $(if ($NoHUD) {'OFF'} else {'ON'}) | Heatmap: $(if ($NoHeatmap) {'OFF'} else {'ON'})" -ForegroundColor Green
+
+# Diagnostico pasivo de red dual (Wi-Fi Hotspot del robot + Cable Ethernet/USB con internet)
+try {
+    $defaultRoutes = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        ForEach-Object {
+            $iface = Get-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
+            [PSCustomObject]@{
+                Alias = $_.InterfaceAlias
+                NextHop = $_.NextHop
+                EffMetric = ($_.RouteMetric + $(if ($iface) { $iface.InterfaceMetric } else { 0 }))
+            }
+        } | Sort-Object EffMetric
+
+    if ($defaultRoutes -and $defaultRoutes.Count -ge 2) {
+        $primary = $defaultRoutes[0]
+        if ($primary.NextHop -like "192.168.149.*") {
+            Write-Host "`n[RED DUAL] AVISO: Windows prioriza la puerta de enlace del robot ($($primary.Alias) -> $($primary.NextHop), metrica=$($primary.EffMetric)) para Internet." -ForegroundColor Yellow
+            Write-Host "           Google Speech podria dar timeout (Whisper GPU seguira funcionando). Para priorizar tu cable de Internet ejecuta como Admin:" -ForegroundColor Yellow
+            Write-Host "           Set-NetIPInterface -InterfaceAlias `"$($primary.Alias)`" -InterfaceMetric 500" -ForegroundColor Cyan
+        } else {
+            Write-Host "[RED DUAL] Internet priorizado por '$($primary.Alias)' ($($primary.NextHop), metrica=$($primary.EffMetric)) -> Google Speech + Nelson OK." -ForegroundColor Green
+        }
+    }
+} catch {
+    # Ignorar si cmdlets NetTCPIP no estan disponibles
+}
 
 if (-not $SkipPreflight) {
     Write-Host "`n[PREFLIGHT] Verificando puertos del robot fisico Nelson..." -ForegroundColor Yellow
     $tcpOk = Test-TcpPort -TargetHost $RobotIP -TargetPort $Port
     $camOk = Test-TcpPort -TargetHost $RobotIP -TargetPort $CameraPort
     if (-not $tcpOk) {
-        Write-Host "[ERROR] Puerto TCP ${RobotIP}:${Port} no responde. Verifica Wi-Fi/Hotspot y 'sudo systemctl status ainex-gait.service'." -ForegroundColor Red
+        Write-Host "[ERROR] Puerto TCP ${RobotIP}:${Port} no responde. Verifica Wi-Fi/Hotspot y 'sudo systemctl status nelson_control.service'." -ForegroundColor Red
         exit 2
     }
     Write-Host "  [OK] Servidor TCP activo en ${RobotIP}:${Port}" -ForegroundColor Green
@@ -132,8 +166,12 @@ if ($DryRun) {
         "--camera-port", "$CameraPort",
         "--camera-topic", $CameraTopic,
         "--backend", $DepthBackend,
+        "--device", $DepthDevice,
         "--show-hud"
     )
+    if ($NoHeatmap) {
+        $argsList += "--no-heatmap"
+    }
     if ($TestHeadScan) {
         $argsList += "--test-head-scan"
     }

@@ -6,7 +6,11 @@ CARPETA_VIGILANCIA = os.path.join("capturas", "vigilancia")
 os.makedirs(CARPETA_VIGILANCIA, exist_ok=True)
 
 # Tiempo de espera (en segundos) en cada posición para que la cámara se estabilice y la foto no salga borrosa
-PAUSA_ESTABILIZACION_CAMARA = 0.5
+try:
+    from config.settings import ROBOT_BACKEND as _ROBOT_BACKEND
+except Exception:
+    _ROBOT_BACKEND = "physical"
+PAUSA_ESTABILIZACION_CAMARA = 0.95 if _ROBOT_BACKEND == "physical" else 0.5
 
 # Ruta del modelo YuNet
 DIRECTORIO_ACTUAL = os.path.dirname(os.path.abspath(__file__))

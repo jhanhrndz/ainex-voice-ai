@@ -130,36 +130,88 @@ class STTEngine:
                     print(f"[ERROR] Reintento de Whisper en CPU falló: {e_cpu}")
             return ""
 
+    @staticmethod
+    def _es_parada_emergencia(texto: str) -> bool:
+        """Detecta órdenes críticas de parada para retornar de inmediato sin esperar a Google."""
+        if not texto:
+            return False
+        t = texto.lower()
+        return any(k in t for k in ("para", "detente", "stop", "alto", "quieto"))
+
     def transcribir_audio(self, audio_bytes):
         t0 = time.time()
         duracion_audio = len(audio_bytes) / 2 / SAMPLE_RATE
 
         future_whisper = self._executor.submit(self._intentar_whisper, audio_bytes)
-        
-        # Solo someter a Google si está habilitado y fuera de período de enfriamiento por desconexión
+
+        # Solo someter a Google si está habilitado y fuera de período de enfriamiento por desconexión/timeout
         puede_usar_google = self.google_habilitado and (time.time() - self._ultimo_fallo_google >= self._cooldown_google)
         future_google = self._executor.submit(self._intentar_google, audio_bytes) if puede_usar_google else None
 
         texto = ""
         motor_usado = ""
+        texto_whisper_listo = None
 
         if future_google is not None:
-            try:
-                texto_google = future_google.result(timeout=GOOGLE_TIMEOUT_SEG)
-                if texto_google:
-                    texto = texto_google
-                    motor_usado = "google"
-            except concurrent.futures.TimeoutError:
-                pass 
+            # Carrera inteligente (doble red Wi-Fi Hotspot + cable internet):
+            # 1) Si Whisper GPU (~0.35s) termina antes con orden de PARADA, retornar inmediatamente.
+            # 2) Si Google responde dentro de GOOGLE_TIMEOUT_SEG (1.8s), priorizar Google.
+            # 3) Si Google agota tiempo (ej. Windows enrutó DNS al Hotspot sin internet), activar
+            #    enfriamiento de 60s y usar el resultado de Whisper sin bloquear 7 segundos.
+            deadline = time.monotonic() + float(GOOGLE_TIMEOUT_SEG)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._ultimo_fallo_google = time.time()
+                    if not self._aviso_offline_mostrado:
+                        print(
+                            f"[INFO] 🌐 Google Speech excedió {GOOGLE_TIMEOUT_SEG:.1f}s "
+                            "(posible enrutamiento por Hotspot); usando Faster-Whisper local."
+                        )
+                        self._aviso_offline_mostrado = True
+                    break
+
+                pending = [f for f in (future_google, future_whisper) if not f.done()]
+                if not pending:
+                    break
+                concurrent.futures.wait(
+                    pending,
+                    timeout=min(0.15, remaining),
+                    return_when=concurrent.futures.FIRST_COMPLETED,
+                )
+
+                if future_google.done():
+                    try:
+                        texto_google = future_google.result()
+                        if texto_google:
+                            texto = texto_google
+                            motor_usado = "google"
+                    except Exception:
+                        pass
+                    break
+
+                if future_whisper.done() and texto_whisper_listo is None:
+                    try:
+                        texto_whisper_listo = future_whisper.result()
+                    except Exception:
+                        texto_whisper_listo = ""
+                    if self._es_parada_emergencia(texto_whisper_listo):
+                        texto = texto_whisper_listo
+                        motor_usado = f"whisper[{MODEL_SIZE}]-emergencia"
+                        break
 
         if not texto:
-            try:
-                texto_whisper = future_whisper.result(timeout=5.0)
-                if texto_whisper:
-                    texto = texto_whisper
-                    motor_usado = f"whisper[{MODEL_SIZE}]"
-            except concurrent.futures.TimeoutError:
-                print("[WHISPER TIMEOUT]: no respondió en 5s.")
+            if texto_whisper_listo is not None:
+                texto_whisper = texto_whisper_listo
+            else:
+                try:
+                    texto_whisper = future_whisper.result(timeout=5.0)
+                except concurrent.futures.TimeoutError:
+                    print("[WHISPER TIMEOUT]: no respondió en 5s.")
+                    texto_whisper = ""
+            if texto_whisper:
+                texto = texto_whisper
+                motor_usado = f"whisper[{MODEL_SIZE}]"
 
         latencia_total = time.time() - t0
         if motor_usado:

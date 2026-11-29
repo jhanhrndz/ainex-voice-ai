@@ -45,6 +45,10 @@ param(
     [switch]$Obstacles,
     [ValidateSet("raycast", "midas_orion", "depth_anything_metric", "depth_anything_relative")]
     [string]$DepthBackend = "depth_anything_metric",
+    [ValidateSet("auto", "cuda", "cpu")]
+    [string]$DepthDevice = "auto",
+    [switch]$NoHUD,
+    [switch]$NoHeatmap,
     [switch]$DryRun
 )
 
@@ -80,8 +84,12 @@ if (Test-Path $VirtualEnvPython) {
 $env:ROBOT_BACKEND = "simulation"
 $env:ROBOT_PORT = "$Port"
 $env:CAMERA_PORT = "$CameraPort"
+$env:DEPTH_DEVICE = "$DepthDevice"
+$env:EXPLORE_SHOW_HUD = if ($NoHUD) { "0" } else { "1" }
+$env:EXPLORE_HUD_HEATMAP = if ($NoHeatmap) { "0" } else { "1" }
 Write-Host "[SETUP] Backend mode configured: ROBOT_BACKEND='$($env:ROBOT_BACKEND)'" -ForegroundColor Green
 Write-Host "[SETUP] Target Loopback Address: 127.0.0.1:$Port" -ForegroundColor Green
+Write-Host "[SETUP] Depth Device: $DepthDevice | Explore HUD: $(if ($NoHUD) {'OFF'} else {'ON'}) | Heatmap: $(if ($NoHeatmap) {'OFF'} else {'ON'})" -ForegroundColor Green
 if (-not $NoCamera) {
     Write-Host "[SETUP] Synthetic Camera Target: http://127.0.0.1:$CameraPort" -ForegroundColor Green
 }

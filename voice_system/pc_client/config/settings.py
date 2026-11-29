@@ -21,7 +21,7 @@ AVG_LOGPROB_MIN = -1.0         # por debajo de esto, la transcripción es poco c
 SAMPLE_RATE = 16000
 VAD_FRAME_SAMPLES = 512        # 32ms a 16kHz — tamaño de chunk requerido por Silero VAD
 MAX_DURACION_SEGMENTO_SEG = 7.0  # corte forzado si el VAD no detecta silencio limpio (ruido/voces cruzadas)
-GOOGLE_TIMEOUT_SEG = 7.0         # tiempo máximo de espera por Google antes de usar el resultado de Whisper
+GOOGLE_TIMEOUT_SEG = float(os.environ.get("GOOGLE_TIMEOUT_SEG", "1.8"))  # techo ágil (Google responde ~0.7-1.1s si hay ruta; evita bloqueos de 7s en doble red)
 MAX_ANTIGUEDAD_SEGMENTO_SEG = 6.0  # si un segmento lleva más de esto en cola sin procesar, se descarta
 
 # Control de reconocimiento de voz en la nube (Google Speech API)
@@ -46,6 +46,9 @@ ROBOT_BACKEND = os.environ.get("ROBOT_BACKEND", "physical").lower()
 #           "depth_anything_relative" (Depth-Anything-V2-Small relativo calibrado)
 #           "midas_orion" (~90 ms CPU, 0 VRAM)
 DEPTH_BACKEND = os.environ.get("DEPTH_BACKEND", "depth_anything_metric").lower()
+DEPTH_DEVICE = os.environ.get("DEPTH_DEVICE", "auto").lower()  # "auto" (CUDA->DML->CPU), "cuda", "cpu"
+EXPLORE_SHOW_HUD = os.environ.get("EXPLORE_SHOW_HUD", "1").lower() not in ("0", "false", "no")
+EXPLORE_HUD_HEATMAP = os.environ.get("EXPLORE_HUD_HEATMAP", "1").lower() not in ("0", "false", "no")
 CAMERA_PORT = int(os.environ.get("CAMERA_PORT", "8080"))
 CAMERA_TOPIC = os.environ.get("CAMERA_TOPIC", "/camera/image_raw")
 MAX_FRAME_AGE_S = float(os.environ.get("MAX_FRAME_AGE_S", "1.2"))

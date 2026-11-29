@@ -14,9 +14,11 @@ Supported ONNX backends (CPU via onnxruntime -> 0 MB GPU VRAM conflict with Whis
 """
 from __future__ import annotations
 
+import gc
 import logging
 import math
 import os
+import sys
 import threading
 import time
 import urllib.request
@@ -29,6 +31,48 @@ import cv2
 import numpy as np
 
 logger = logging.getLogger("DepthPerceptionBridge")
+
+_DLL_HANDLES = []
+
+
+def _register_gpu_dll_dirs() -> None:
+    """
+    On Windows, ensure CUDA Toolkit (e.g. v13.0/bin/x64 for ORT-GPU 1.32+) and
+    venv NVIDIA packages (cuDNN 9 / cuBLAS) are visible to onnxruntime_providers_cuda.dll.
+    Safe and idempotent; silently no-ops on non-Windows or missing paths.
+    """
+    if os.name != "nt":
+        return
+
+    candidates = []
+    # 1. Explicit CUDA_PATH and installed CUDA Toolkit versions (newest first)
+    cuda_env = os.environ.get("CUDA_PATH")
+    if cuda_env:
+        candidates.append(os.path.join(cuda_env, "bin", "x64"))
+        candidates.append(os.path.join(cuda_env, "bin"))
+
+    cuda_root = Path(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA")
+    if cuda_root.is_dir():
+        for ver_dir in sorted(cuda_root.iterdir(), reverse=True):
+            if ver_dir.is_dir():
+                candidates.append(str(ver_dir / "bin" / "x64"))
+                candidates.append(str(ver_dir / "bin"))
+
+    # 2. Venv site-packages/nvidia/{cudnn,cublas,cuda_nvrtc,cuda_runtime}/bin
+    for pkg in ("cudnn", "cublas", "cuda_nvrtc", "cuda_runtime"):
+        candidates.append(os.path.join(sys.prefix, "Lib", "site-packages", "nvidia", pkg, "bin"))
+
+    cur_path = os.environ.get("PATH", "")
+    for d in candidates:
+        if os.path.isdir(d):
+            if hasattr(os, "add_dll_directory"):
+                try:
+                    _DLL_HANDLES.append(os.add_dll_directory(d))
+                except (AttributeError, OSError):
+                    pass
+            if d not in cur_path:
+                cur_path = d + ";" + cur_path
+    os.environ["PATH"] = cur_path
 
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
@@ -79,6 +123,7 @@ class DepthSectorResult:
     min_distance_m: float        # closest obstacle across all 16 sectors in meters
     latency_ms: float            # inference + post-processing latency
     backend: str
+    depth_map: Optional[np.ndarray] = None  # optional metric depth map (H, W) in meters for HUD heatmap
 
 
 class LatestHttpFrameReader:
@@ -308,6 +353,8 @@ class DepthPerceptionBridge:
         model_path: Optional[Path] = None,
         ort_threads: int = 4,
         median_window: int = 3,
+        device: Optional[str] = None,
+        gpu_mem_limit_mb: int = 768,
     ) -> None:
         if backend not in BACKEND_SPECS:
             raise ValueError(f"Unsupported depth backend '{backend}'. Choose from {list(BACKEND_SPECS)}")
@@ -333,6 +380,12 @@ class DepthPerceptionBridge:
         self.ort_threads = int(ort_threads)
         self.median_window = max(1, int(median_window))
         self.depth_scale_factor = float(os.environ.get("DEPTH_SCALE_FACTOR", "1.0"))
+        eff_device = (device if device is not None else os.environ.get("DEPTH_DEVICE", "auto")).strip().lower()
+        if eff_device not in ("auto", "cuda", "cpu"):
+            eff_device = "auto"
+        self.device: str = eff_device
+        self._gpu_mem_limit_bytes: int = max(256, int(gpu_mem_limit_mb)) * 1024 * 1024
+        self.active_provider: str = "UNLOADED"
 
         self._session = None
         self._input_name: str = ""
@@ -350,9 +403,20 @@ class DepthPerceptionBridge:
         self._sector_history.clear()
         self._last_floor_scale = float(self.spec.get("metric_scale_nominal", 1.0))
 
+    def close(self) -> None:
+        """Release ONNX Runtime session and free GPU VRAM arena cleanly."""
+        if self._session is not None:
+            self._session = None
+            self._input_name = ""
+            self.active_provider = "UNLOADED"
+            gc.collect()
+
     def _ensure_session(self) -> None:
         if self._session is not None:
             return
+        if self.device != "cpu":
+            _register_gpu_dll_dirs()
+
         import onnxruntime as ort
 
         os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
@@ -371,13 +435,66 @@ class DepthPerceptionBridge:
         opts.inter_op_num_threads = 1
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
-        self._session = ort.InferenceSession(
-            onnx_file,
-            sess_options=opts,
-            providers=["CPUExecutionProvider"],
-        )
+        available = set(ort.get_available_providers())
+        providers: list = []
+        if self.device in ("auto", "cuda"):
+            if "CUDAExecutionProvider" in available:
+                providers.append(
+                    (
+                        "CUDAExecutionProvider",
+                        {
+                            "gpu_mem_limit": self._gpu_mem_limit_bytes,
+                            "arena_extend_strategy": "kSameAsRequested",
+                        },
+                    )
+                )
+            if "DmlExecutionProvider" in available:
+                providers.append("DmlExecutionProvider")
+        providers.append("CPUExecutionProvider")
+
+        try:
+            self._session = ort.InferenceSession(
+                onnx_file,
+                sess_options=opts,
+                providers=providers,
+            )
+        except Exception as exc:
+            logger.warning(
+                "GPU provider initialization failed for '%s' (%s); falling back to CPUExecutionProvider.",
+                self.backend,
+                exc,
+            )
+            self._session = ort.InferenceSession(
+                onnx_file,
+                sess_options=opts,
+                providers=["CPUExecutionProvider"],
+            )
+
+        active = self._session.get_providers()
+        primary = active[0] if active else "CPUExecutionProvider"
+        if primary == "CUDAExecutionProvider":
+            self.active_provider = "CUDA"
+        elif primary == "DmlExecutionProvider":
+            self.active_provider = "DML"
+        else:
+            self.active_provider = "CPU"
+
         self._input_name = self._session.get_inputs()[0].name
-        logger.info("Loaded ONNX depth backend '%s' from %s", self.backend, onnx_file)
+        # Warm up CUDA/cuDNN kernels once at load time so frame #1 has no autotune stall
+        if self.active_provider in ("CUDA", "DML"):
+            try:
+                w_in, h_in = self.spec["input_size"]
+                dummy = np.zeros((1, 3, h_in, w_in), dtype=np.float32)
+                self._session.run(None, {self._input_name: dummy})
+            except Exception:
+                pass
+        logger.info(
+            "Loaded ONNX depth backend '%s' on %s (%s) from %s",
+            self.backend,
+            self.active_provider,
+            primary,
+            onnx_file,
+        )
 
     def _get_expected_floor_depth(self, height: int, tilt_rad: Optional[float] = None) -> np.ndarray:
         """
@@ -598,7 +715,11 @@ class DepthPerceptionBridge:
             self._sector_history.clear()
             self._sector_history.extend(saved_hist)
 
-    def process_frame(self, rgb_uint8: np.ndarray) -> DepthSectorResult:
+    def process_frame(
+        self,
+        rgb_uint8: np.ndarray,
+        return_depth_map: bool = False,
+    ) -> DepthSectorResult:
         """Full end-to-end RGB -> calibrated depth -> floor mask -> IIR -> 16 sectors."""
         t0 = time.perf_counter()
         depth_m = self.estimate_depth_map(rgb_uint8)
@@ -609,4 +730,5 @@ class DepthPerceptionBridge:
             min_distance_m=float(np.min(sectors) * self.max_range_m),
             latency_ms=latency_ms,
             backend=self.backend,
+            depth_map=depth_m if return_depth_map else None,
         )

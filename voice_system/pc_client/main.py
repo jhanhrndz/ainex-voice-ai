@@ -33,7 +33,10 @@ from config.settings import (
     CAMERA_PORT,
     CAMERA_TOPIC,
     DEPTH_BACKEND,
+    DEPTH_DEVICE,
     DIR_IP,
+    EXPLORE_HUD_HEATMAP,
+    EXPLORE_SHOW_HUD,
     MAX_ANTIGUEDAD_SEGMENTO_SEG,
     MAX_FRAME_AGE_S,
     NOMBRE_ROBOT,
@@ -196,16 +199,27 @@ def _ejecutar_escaneo_cabeza(reader, depth_bridge, explore_ctrl):
 
 def hilo_exploracion():
     """
-    Exploración autónoma Sim-to-Real mediante visión monocular (ONNX + mediana 3 frames)
-    y máquina de estados CRUISE -> YIELD -> EVADE/PIVOT -> HEAD_SCAN + Residual PPO.
+    Exploración autónoma Sim-to-Real mediante visión monocular (ONNX CUDA/CPU + mediana 3 frames),
+    HUD OpenCV desacoplado (~25 FPS) y máquina de estados CRUISE -> YIELD -> EVADE/PIVOT -> HEAD_SCAN + Residual PPO.
     Sin fallback a Ollama VLM.
     """
-    print(f"🚀 [EXPLORACIÓN RL] Iniciando pipeline Sim-to-Real (DepthBackend='{DEPTH_BACKEND}')...")
+    print(f"🚀 [EXPLORACIÓN RL] Iniciando pipeline Sim-to-Real (DepthBackend='{DEPTH_BACKEND}', Device='{DEPTH_DEVICE}')...")
+    # Garantizar VRAM limpia si Ollama quedó cargado tras un 'describe' previo
+    try:
+        llm.descargar_modelo(timeout=1.0)
+    except Exception:
+        pass
+
     try:
         from rl_simulation.perception.depth_bridge import DepthPerceptionBridge, LatestHttpFrameReader
         from rl_simulation.perception.explore_controller import ExploreSim2RealController
+        from rl_simulation.perception.explore_hud import ExploreHUD, HudTelemetry
 
-        depth_bridge = DepthPerceptionBridge(backend=DEPTH_BACKEND, lazy_load=False)
+        depth_bridge = DepthPerceptionBridge(
+            backend=DEPTH_BACKEND,
+            device=DEPTH_DEVICE,
+            lazy_load=False,
+        )
         explore_ctrl = ExploreSim2RealController(require_policy=True)
     except Exception as exc:
         print(f"❌ [EXPLORACIÓN RL] No se pudo inicializar el modelo de profundidad/RL: {exc}")
@@ -213,8 +227,12 @@ def hilo_exploracion():
         modo_exploracion_evento.clear()
         return
 
-    # Inclinar cámara exactamente a -17° (pulse=430, 'servo_explora') para alinear
-    # el enmascaramiento de piso de DepthPerceptionBridge con el entrenamiento Sim-to-Real
+    print(
+        f"✅ [EXPLORACIÓN RL] Percepción activa en {depth_bridge.active_provider} "
+        f"(HUD={'ON' if EXPLORE_SHOW_HUD else 'OFF'}, Heatmap={'ON' if EXPLORE_HUD_HEATMAP else 'OFF'})"
+    )
+
+    # Inclinar cámara al ángulo de exploración calibrado para alinear el enmascaramiento de piso
     robot_client.mover_camara("centro")
     robot_client.inclinar_camara("explora")
     depth_bridge.reset()
@@ -223,15 +241,26 @@ def hilo_exploracion():
     reader = LatestHttpFrameReader(
         host=DIR_IP,
         port=CAMERA_PORT,
-        poll_hz=12.0,
+        poll_hz=20.0,
         timeout_s=0.8,
         camera_topic=CAMERA_TOPIC,
     )
     reader.start()
-    time.sleep(0.25)  # Esperar a que la cámara estabilice tras el tilt a -17°
+
+    hud = None
+    if EXPLORE_SHOW_HUD:
+        hud = ExploreHUD(
+            frame_reader=reader,
+            show_heatmap=EXPLORE_HUD_HEATMAP,
+            target_fps=25.0,
+        )
+        hud.start()
+
+    time.sleep(0.25)  # Esperar a que la cámara estabilice tras el tilt
 
     try:
-        control_period = 0.14  # Máximo ~7 Hz (deja margen de CPU para Whisper con midas_orion)
+        # 10 Hz nominales en GPU (CUDA/DML), ~7 Hz en fallback CPU para dejar margen al sistema
+        control_period = 0.10 if depth_bridge.active_provider in ("CUDA", "DML") else 0.14
         step_log_counter = 0
         en_pausa_yield = False
         en_pausa_camara = False
@@ -255,8 +284,28 @@ def hilo_exploracion():
                 print("✅ [EXPLORA RL] Video recuperado; reanudando exploración.")
                 en_pausa_camara = False
 
-            depth_res = depth_bridge.process_frame(rgb)
+            need_depth_map = bool(hud is not None and hud.is_running and hud.show_heatmap)
+            depth_res = depth_bridge.process_frame(rgb, return_depth_map=need_depth_map)
             ecmd = explore_ctrl.compute_command(depth_res.sectors, deterministic=True)
+
+            if hud is not None and hud.is_running:
+                hud.update_telemetry(
+                    HudTelemetry(
+                        sectors=depth_res.sectors,
+                        state=ecmd.state,
+                        cmd_vx=float(ecmd.cmd[0]),
+                        cmd_w=float(ecmd.cmd[2]),
+                        min_dist_m=ecmd.min_distance_m,
+                        latency_ms=depth_res.latency_ms,
+                        floor_scale=depth_bridge._last_floor_scale,
+                        provider=depth_bridge.active_provider,
+                        backend=depth_bridge.backend,
+                        depth_map=depth_res.depth_map,
+                        mode_label="EXPLORA",
+                        max_range_m=depth_bridge.max_range_m,
+                        updated_ts=time.perf_counter(),
+                    )
+                )
 
             if ecmd.needs_head_scan:
                 en_pausa_yield = False
@@ -280,33 +329,35 @@ def hilo_exploracion():
             if step_log_counter % 10 == 0:
                 print(
                     f"🧭 [EXPLORA RL | {ecmd.state}] MinDist={ecmd.min_distance_m:.2f}m | "
-                    f"Depth={depth_res.latency_ms:.0f}ms | Cmd=({ecmd.cmd[0]:+.2f}, {ecmd.cmd[2]:+.2f})"
+                    f"Depth={depth_res.latency_ms:.0f}ms[{depth_bridge.active_provider}] | "
+                    f"Cmd=({ecmd.cmd[0]:+.2f}, {ecmd.cmd[2]:+.2f})"
                 )
 
             elapsed = time.perf_counter() - t0
             if elapsed < control_period:
                 time.sleep(control_period - elapsed)
     finally:
+        if hud is not None:
+            hud.stop()
         reader.stop()
+        depth_bridge.close()
         robot_client.enviar_comando("parar")
-        print("🛑 [EXPLORACIÓN RL] Hilo de exploración finalizado.")
+        print("🛑 [EXPLORACIÓN RL] Hilo de exploración finalizado (VRAM liberada).")
 
 def main():
     global app_activa, ultimo_tiempo_comando
     
     print("\n=======================================================")
-    print(f"🤖 SISTEMA DE CONTROL POR VOZ E IA LOCAL ({NOMBRE_ROBOT}) - v2.0 Clean Architecture")
+    print(f"🤖 SISTEMA DE CONTROL POR VOZ E IA LOCAL ({NOMBRE_ROBOT}) - v2.1 Clean Architecture")
     print("=======================================================")
     print(f"Palabra clave requerida: '{NOMBRE_ROBOT}' (ejemplo: '{NOMBRE_ROBOT} saluda')")
+    print(f"Ollama VLM bajo demanda (solo en 'describe') | Depth='{DEPTH_BACKEND}' ({DEPTH_DEVICE}) | HUD={'ON' if EXPLORE_SHOW_HUD else 'OFF'}")
     print("=======================================================\n")
 
     hilo_audio = threading.Thread(target=audio_capture.iniciar_captura, daemon=True)
     hilo_proc = threading.Thread(target=hilo_procesamiento_voz, daemon=True)
     hilo_audio.start()
     hilo_proc.start()
-
-    # Precalentar el modelo multimodal Ollama en segundo plano durante el saludo
-    threading.Thread(target=llm.precalentar_modelo, daemon=True).start()
 
     tts.speak(f"Hola, soy {NOMBRE_ROBOT}. Estoy listo para tus comandos.")
     ultimo_tiempo_comando = time.time()
@@ -385,6 +436,13 @@ def main():
                 thread_exploracion.start()
 
             elif intent_id == "describe":
+                # Precargar Ollama en paralelo mientras Nelson toma las 3 fotos panorámicas (~5 s)
+                # para ocultar la latencia de carga en VRAM y liberar automáticamente con keep_alive="0"
+                threading.Thread(
+                    target=llm.precalentar_modelo,
+                    kwargs={"keep_alive": "2m"},
+                    daemon=True,
+                ).start()
                 panorama_ruta = vision_client.capturar_tres_fotos(detener_evento, en_blanco_y_negro=False)
                 if panorama_ruta and os.path.exists(panorama_ruta):
                     imagen_b64 = vision_client.convertir_imagen_a_base64(panorama_ruta)
@@ -393,6 +451,8 @@ def main():
                     tts.speak(desc)
                     if os.path.exists(panorama_ruta):
                         os.remove(panorama_ruta)
+                else:
+                    llm.descargar_modelo(timeout=1.0)
 
             elif intent_id in COMANDO_SOCKET:
                 robot_client.enviar_comando(COMANDO_SOCKET[intent_id])
