@@ -43,7 +43,10 @@ No requiere conexión física con el robot; todo corre en loopback seguro (`127.
 
 ### Paso 0: Lista de verificación previa
 1. Enciende a Nelson sobre una **superficie plana y seca** y espera ~`45 s` a que arranque Ubuntu + ROS Noetic + `nelson_control.service`.
-2. Conecta tu PC al Wi-Fi/Hotspot de Nelson (`192.168.149.1`). Si además conectas un cable Ethernet/USB para tener internet (Google Speech), revisa el diagnóstico `[RED DUAL]` que imprimirá el lanzador.
+2. Conecta tu PC al Wi-Fi/Hotspot oficial de Nelson:
+   - **Red Wi-Fi (SSID):** `HW-DD6F1DB8` *(IP fija del robot: `192.168.149.1`)*
+   - **Contraseña:** `hiwonder`
+   - Si además conectas un cable Ethernet/USB para tener internet (Google Speech), revisa el diagnóstico `[RED DUAL]` que imprimirá el lanzador.
 3. Mantén despejada el área inicial y ten siempre listo el comando de voz **`"Nelson, para"`** o `Ctrl+C`.
 
 ### Paso 1 (Recomendado): Calibración Visual DRY-RUN (piernas bloqueadas)
@@ -143,3 +146,25 @@ Todos los comandos requieren la palabra de activación **`"Nelson"`** (configura
 2. **Watchdog local (`1.8 s`) en el robot:** si se cae el Wi-Fi o se cierra el PC durante `"explora"`, `T800_gait_client.py` detiene las piernas automáticamente.
 3. **Protección de cámara congelada (`1.2 s`):** si el stream MJPEG deja de entregar frames nuevos, el cliente envía `parar` preventivamente hasta recuperar el video.
 4. **Guardia de equilibrio `/imu` (`11°`):** si Nelson inclina el torso en un giro sobre piso liso, el robot neutraliza el paso durante `0.45 s` hasta volver a `< 5.5°` antes de seguir caminando.
+
+---
+
+## 6. Modos Alternativos de Control Oficial (App WonderROS y Control Remoto)
+
+Además del sistema de voz e IA en PC (`ainex-voice-ai`), Nelson conserva intactos sus dos modos nativos de control de fábrica Hiwonder:
+
+### 6.1. Aplicación Móvil Oficial (**WonderROS**)
+Permite controlar manualmente la marcha, el movimiento de cabeza, ver la cámara en vivo y ejecutar demos/acciones integradas directamente desde el celular (Android / iOS):
+1. Enciende a Nelson y espera ~`45 s` a que inicie ROS.
+2. En el celular, **desactiva los datos móviles / internet** (la red del robot es un punto de acceso local sin salida a internet; si el teléfono mantiene datos activos o cambia automáticamente a otra red con internet, la app no logrará enlazar con `192.168.149.1`).
+3. Conéctate a la red Wi-Fi oficial de Nelson:
+   - **Red Wi-Fi (SSID):** `HW-DD6F1DB8`
+   - **Contraseña:** `hiwonder`
+   - *(Si el teléfono avisa "Sin acceso a internet", selecciona **Mantener conexión**).*
+4. Abre la app **WonderROS**, selecciona el robot **AiNex** y conéctate en modo directo (`192.168.149.1`).
+
+### 6.2. Control Remoto Inalámbrico (Gamepad Oficial)
+Nelson también puede operarse de forma directa mediante su **control remoto inalámbrico** oficial emparejado por receptor USB (marcha manual, giros y disparo de acciones preprogramadas) sin necesidad de PC ni teléfono celular.
+
+> [!NOTE]
+> Evita enviar órdenes simultáneamente desde **WonderROS** / **control remoto** y el cliente de voz en PC (`main.py`) al mismo tiempo para prevenir conflictos de control sobre `GaitManager`.

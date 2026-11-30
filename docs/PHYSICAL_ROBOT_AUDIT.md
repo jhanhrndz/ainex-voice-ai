@@ -38,7 +38,7 @@ local_data/
 | Componente | Estado Auditado en Nelson Físico |
 |---|---|
 | **Computador a bordo** | Raspberry Pi 4B — Ubuntu 20.04 LTS + **ROS Noetic** |
-| **Usuario / IP Hotspot** | `ubuntu@192.168.149.1` (puerto SSH `22`) |
+| **Red Wi-Fi Hotspot / IP** | SSID `HW-DD6F1DB8` · Clave `hiwonder` · IP `192.168.149.1` (SSH `ubuntu@192.168.149.1:22`) |
 | **Servicio `systemd` real** | **`nelson_control.service`** (ejecuta `/bin/bash /home/ubuntu/start_gait.sh` con espera inicial `sleep 20` para ROS) |
 | **Script servidor embebido** | `/home/ubuntu/ros_ws/src/ainex_tutorial/scripts/gait_control/T800_gait_client.py` (TCP `:9000`) |
 | **Cámara USB de cabeza** | Resolución `640×480` (dispositivo USB `ID 32e6:9005`), publicada por ROS `web_video_server` en `:8080` (`/stream?topic=/camera/image_raw` y `/snapshot?topic=/camera/image_raw`) |
