@@ -1,121 +1,98 @@
-# 🦾 Cinemática, Hardware y Mapeo Articular del AiNex
+# 🦾 Cinemática, Hardware 24-DOF y Creación de Acciones Personalizadas
 
-Este documento proporciona la especificación técnica de hardware, distribución de grados de libertad (DOF), mapeo de servomotores serie y guía cinemática para la creación de acciones dinámicas en el robot humanoide **Hiwonder AiNex**.
-
----
-
-## 1. Especificaciones Físicas y de Hardware
-
-- **Plataforma:** Hiwonder AiNex Humanoid Robot.
-- **Grados de Libertad Totales:** 24 servomotores inteligentes de bus serie.
-  - **Cabeza / Cuello:** 2 DOF (Pan, Tilt).
-  - **Brazos y Hombros:** 8 DOF (4 por brazo: Hombro Pitch, Hombro Roll, Codo Pitch, Muñeca Yaw).
-  - **Piernas y Cadera:** 12 DOF (6 por pierna: Cadera Yaw, Cadera Roll, Cadera Pitch, Rodilla Pitch, Tobillo Pitch, Tobillo Roll).
-  - **Manos:** 2 DOF (Apertura/Cierre o fijas según variante).
-- **Controlador Embebido:** Placa controladora de servos serie conectada por bus UART (`/dev/ttyAMA0`) a una Raspberry Pi 4B (Ubuntu 20.04 LTS + ROS Noetic).
-- **Rango de Pulso Operativo:** `0` a `1000` (pulso neutro / centro en `500`).
+Este documento especifica la distribución mecánica de los **24 grados de libertad (24-DOF)** de **Hiwonder AiNex ("Nelson")**, las familias reales de servomotores, las reglas de simetría en espejo, las velocidades seguras de cuello y la guía para crear nuevas acciones en `voice_system/robot_embedded/custom_actions/`.
 
 ---
 
-## 2. Tabla de Mapeo de Servomotores (Tren Superior y Cabeza)
+## 1. Especificaciones Físicas y de Actuadores
 
-El siguiente mapa articular fue obtenido mediante ingeniería inversa del archivo maestro de configuración `hiwonder_servo_controller.yaml`:
+- **Plataforma:** Hiwonder AiNex Humanoid Robot (`24-DOF`, altura nominal `~0.40 m`, altura de cámara `~0.338 m`).
+- **Controlador Embebido:** Raspberry Pi 4B (Ubuntu 20.04 + ROS Noetic) ↔ placa controladora STM32 (`/dev/rrc` a `1 Mbps`) ↔ bus serie TTL half-duplex (`115,200 bps`).
+- **Ley de Conversión Pulso ↔ Ángulo:**
+  - Rango de pulso: **`[0, 1000]`** (centro neutro en `500`), recorrido mecánico **`240°`** (`4.1888 rad`).
+  - Resolución: **`0.24° / tick`** (`0.0041888 rad / tick`, `238.732 ticks / rad`).
+- **Familias de Servomotores Verificadas (`rl_simulation/config/actuator_params.yaml`):**
+  - **`HX-35H` (IDs `1–10`, piernas — tobillo, rodilla, cadera pitch/roll):** `35 kg·cm` (`3.43 N·m`) a `11.1 V`, potenciómetro.
+  - **`HX-35HM` (IDs `11–12`, cadera yaw):** `35 kg·cm` (`3.43 N·m`) a `11.1 V`, encoder magnético de 12 bits.
+  - **`HX-12H` (IDs `13–24`, brazos, manos y cabeza):** `12 kg·cm` (`1.18 N·m`) a `11.1 V`, doble eje compacto.
 
-| Articulación | ID Servo | Pulso Reposo | Rango Físico | Dirección del Movimiento |
+---
+
+## 2. Mapa Articular Completo (24 Servomotores)
+
+### 2.1. Tren Inferior (Piernas y Cadera — 12 DOF)
+
+| ID | Articulación URDF | Lado | Familia | Pulso `walk_ready` |
+|:---:|---|:---:|:---:|:---:|
+| `1` / `2` | `l_ank_roll` / `r_ank_roll` | Izq / Der | `HX-35H` | `500` / `500` |
+| `3` / `4` | `l_ank_pitch` / `r_ank_pitch` | Izq / Der | `HX-35H` | `634` / `366` |
+| `5` / `6` | `l_knee` / `r_knee` | Izq / Der | `HX-35H` | Flexionado simétrico |
+| `7` / `8` | `l_hip_pitch` / `r_hip_pitch` | Izq / Der | `HX-35H` | Flexionado simétrico |
+| `9` / `10` | `l_hip_roll` / `r_hip_roll` | Izq / Der | `HX-35H` | `500` / `500` |
+| `11` / `12` | `l_hip_yaw` / `r_hip_yaw` | Izq / Der | `HX-35HM` | `500` / `500` |
+
+*(Los límites seguros exactos y signos de cada articulación se encuentran centralizados en [`rl_simulation/config/servo_calibration.yaml`](../rl_simulation/config/servo_calibration.yaml) y [`shared/configs/hardware_limits.yaml`](../shared/configs/hardware_limits.yaml)).*
+
+### 2.2. Tren Superior y Cabeza (Perfil `nelson_empirical` — 12 DOF)
+
+| Articulación | ID Servo | Reposo | Rango Seguro | Dirección del Movimiento |
 |---|:---:|:---:|:---:|---|
-| **Cabeza - Pan (Giro H)** | `23` | `500` | 250 - 750 | Menor: Giro a la Derecha \| Mayor: Giro a la Izquierda |
-| **Cabeza - Tilt (Inclinación V)**| `24` | `500` | 300 - 630 | Menor: Mirar Abajo (suelo) \| Mayor: Mirar Arriba (cielo) |
-| **Hombro Derecho - Pitch** | `14` | `165` (abajo) | 125 - 850 | `125`: Reposo abajo \| `500`: Horizontal al frente \| `850`: Vertical arriba |
-| **Hombro Derecho - Roll** | `16` | `170` (pegado) | 150 - 350 | `170`: Alineado paralelo \| `250+`: Apertura lateral hacia afuera |
-| **Codo Derecho - Pitch** | `18` | `500` (recto) | 220 - 550 | `500`: Brazo totalmente extendido \| `240 - 260`: Flexión máxima (pecho/mentón) |
-| **Muñeca Derecha - Yaw** | `20` | `930` (neutro) | 700 - 1000 | Rotación de antebrazo / orientación de palma |
-| **Hombro Izquierdo - Pitch** | `13` | `835` (abajo) | 150 - 875 | `835`: Reposo abajo \| `500`: Horizontal al frente \| `150`: Vertical arriba |
-| **Hombro Izquierdo - Roll** | `15` | `830` (pegado) | 650 - 850 | `830`: Alineado paralelo \| `750-`: Apertura lateral hacia afuera |
-| **Codo Izquierdo - Pitch** | `17` | `500` (recto) | 450 - 780 | `500`: Brazo totalmente extendido \| `740 - 760`: Flexión máxima (pecho/mentón) |
-| **Muñeca Izquierda - Yaw** | `19` | `70` (neutro) | 0 - 300 | Rotación de antebrazo / orientación de palma |
+| **Cabeza - Pan (Horizontal)** | `23` | `500` | `250 – 750` | `< 500`: Derecha \| `> 500`: Izquierda |
+| **Cabeza - Tilt (Vertical)** | `24` | `500` | `300 – 630` | `480` (`servo_explora` físico), `430` (sim), `630` (`arriba`) |
+| **Hombro Derecho - Pitch** | `14` | `165` | `125 – 850` | `125`: Abajo \| `500`: Al frente \| `850`: Arriba |
+| **Hombro Derecho - Roll** | `16` | `170` | `150 – 350` | `170`: Pegado \| `250+`: Apertura lateral |
+| **Codo Derecho - Flexión** | `18` | `500` | `220 – 550` | `500`: Recto \| `240 – 260`: Flexión máxima |
+| **Muñeca Derecha - Yaw** | `20` | `930` | `700 – 1000` | Rotación de antebrazo / palma |
+| **Hombro Izquierdo - Pitch** | `13` | `835` | `150 – 875` | `835`: Abajo \| `500`: Al frente \| `150`: Arriba |
+| **Hombro Izquierdo - Roll** | `15` | `830` | `650 – 850` | `830`: Pegado \| `750-`: Apertura lateral |
+| **Codo Izquierdo - Flexión** | `17` | `500` | `450 – 780` | `500`: Recto \| `740 – 760`: Flexión máxima |
+| **Muñeca Izquierda - Yaw** | `19` | `70` | `0 – 300` | Rotación de antebrazo / palma |
+| **Pinzas / Manos** | `21` / `22` | `500` | `0 – 1000` | `l_gripper` / `r_gripper` |
+
+> [!WARNING]
+> **Velocidad segura de cuello (Servo 23/24):** En el robot físico, los movimientos de cabeza deben usar duraciones suaves (**`1100 ms`** medio recorrido, **`1800 ms`** extremo a extremo, **`1000 ms`** tilt) para evitar tensión y fallos USB `-EPROTO` en el cable de la cámara.
 
 ---
 
-## 3. Principio de Simetría en Espejo (Mirror Symmetry)
+## 3. Principio de Simetría en Espejo (*Mirror Symmetry*)
 
-> [!IMPORTANT]
-> Los servomotores de las extremidades izquierda y derecha están montados físicamente en **orientación invertida (espejo)** para mantener el balance y el centro de gravedad.
-
-Esto genera una regla matemática fundamental al diseñar movimientos en código:
-
-1. **Hombro Pitch (Elevación Frontal):**
-   - Subir brazo derecho (ID 14): Requiere **aumentar** el valor del pulso (`165 ➔ 500 ➔ 850`).
-   - Subir brazo izquierdo (ID 13): Requiere **disminuir** el valor del pulso (`835 ➔ 500 ➔ 150`).
-2. **Hombro Roll (Apertura Lateral / Separación):**
-   - Abrir brazo derecho hacia afuera (ID 16): Requiere **aumentar** el pulso (`170 ➔ 250`).
-   - Abrir brazo izquierdo hacia afuera (ID 15): Requiere **disminuir** el pulso (`830 ➔ 750`).
-3. **Codo Pitch (Flexión Articular):**
-   - Doblar codo derecho (ID 18): Requiere valores **bajos** (`500 ➔ 260`).
-   - Doblar codo izquierdo (ID 17): Requiere valores **altos** (`500 ➔ 740`).
+Los servomotores izquierdo y derecho están montados físicamente en **orientación invertida**:
+1. **Hombro Pitch (elevar al frente):** Derecho (`14`) **aumenta** (`165 → 500 → 850`); Izquierdo (`13`) **disminuye** (`835 → 500 → 150`).
+2. **Hombro Roll (abrir hacia afuera):** Derecho (`16`) **aumenta** (`170 → 250`); Izquierdo (`15`) **disminuye** (`830 → 750`).
+3. **Codo Flexión:** Derecho (`18`) usa valores **bajos** (`500 → 260`); Izquierdo (`17`) usa valores **altos** (`500 → 740`).
 
 ---
 
-## 4. Control de Concurrencia Cinemática: GaitManager
+## 4. Protocolo de Concurrencia con `GaitManager`
 
-El robot ejecuta en segundo plano un nodo de cinemática inversa (`GaitManager`) que estabiliza las piernas y los brazos durante el ciclo de marcha.
-
-Si un script de Python intenta enviar pulsos manuales a los servos mientras `GaitManager` está activo, **se produce una colisión de buses UART**, provocando que el robot tiemble violentamente o se dañen los engranajes metálicos.
-
-Por esta razón, cada movimiento personalizado **debe respetar estrictamente este protocolo**:
-
-```python
-def run(gait_manager, setBusServoPulse, setServoPulse=None):
-    # 1. Detener marcha y desactivar motor de cinemática inversa
-    gait_manager.stop()
-    gait_manager.disable()
-
-    try:
-        # 2. Ejecutar secuencias articulares manuales
-        setBusServoPulse(14, 500, 800) # servo_id, pulso, duracion_ms
-        # ...
-        sleep(1.0)
-    finally:
-        # 3. Devolver siempre el control al motor cinemático oficial
-        gait_manager.enable()
-```
-
----
-
-## 5. Guía de Creación de una Acción Personalizada (*Custom Action*)
-
-Para agregar un nuevo movimiento al robot, sigue estos pasos:
-
-1. Crea un archivo `.py` dentro de `robot_embedded/custom_actions/` con el nombre exacto de la intención (ej: `patada_ninja.py`).
-2. Implementa la función `run(gait_manager, setBusServoPulse, setServoPulse=None)`.
-3. Establece tiempos de interpolación adecuados en milisegundos (`duration_ms` en `setBusServoPulse`) y añade `sleep()` para permitir que la inercia física del robot complete la trayectoria antes de enviar el siguiente pulso.
-4. Finaliza siempre devolviendo los miembros a la postura base de reposo antes de llamar a `gait_manager.enable()`.
-
-### Plantilla de Código Estándar
+Nunca envíes pulsos manuales a los servos mientras `GaitManager` está activo, ya que produce colisiones en el bus UART. Toda acción personalizada debe seguir estrictamente:
 
 ```python
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-Acción Personalizada: Saludo con la Mano Derecha
-Ubicación: robot_embedded/custom_actions/mi_accion.py
-"""
+"""Ejemplo de acción personalizada en voice_system/robot_embedded/custom_actions/."""
 from time import sleep
 
 def run(gait_manager, setBusServoPulse, setServoPulse=None):
     gait_manager.stop()
     gait_manager.disable()
+    try:
+        # 1. Ejecutar trayectoria con duraciones suaves (ms)
+        setBusServoPulse(14, 550, 800)
+        setBusServoPulse(16, 220, 800)
+        setBusServoPulse(18, 280, 800)
+        sleep(1.0)
 
-    # Fase 1: Elevar brazo derecho al frente
-    setBusServoPulse(14, 550, 800) # Hombro Pitch
-    setBusServoPulse(16, 220, 800) # Hombro Roll (separación segura)
-    setBusServoPulse(18, 280, 800) # Codo flexionado
-    sleep(1.0)
-
-    # Fase 2: Retorno suave a reposo
-    setBusServoPulse(14, 165, 1000)
-    setBusServoPulse(16, 170, 1000)
-    setBusServoPulse(18, 500, 1000)
-    sleep(1.2)
-
-    gait_manager.enable()
+        # 2. Retornar siempre a reposo antes de reactivar GaitManager
+        setBusServoPulse(14, 165, 1000)
+        setBusServoPulse(16, 170, 1000)
+        setBusServoPulse(18, 500, 1000)
+        sleep(1.2)
+    finally:
+        gait_manager.enable()
 ```
+
+### Cómo agregar un gesto nuevo en 3 pasos
+1. Crea `voice_system/robot_embedded/custom_actions/<nombre>.py` siguiendo la plantilla anterior.
+2. Registra sus frases de voz en `CANONICOS` y su comando en `COMANDO_SOCKET` dentro de `voice_system/pc_client/config/intents.py`.
+3. Transfiere la carpeta `custom_actions/` a la Raspberry Pi (o pruébala primero en MuJoCo).

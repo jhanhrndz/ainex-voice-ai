@@ -1,137 +1,94 @@
-# 📖 Referencia de API y Módulos del Sistema
+# 📖 Referencia de API y Módulos del Sistema (v2.1)
 
-Este documento contiene la especificación detallada de las clases, funciones, parámetros y valores de retorno de los módulos implementados en `pc_client/`.
-
----
-
-## 1. Módulo `config`
-
-### `config.settings`
-Define los parámetros de ajuste del sistema, umbrales y conexiones.
-
-- `NOMBRE_ROBOT` (*str*): Nombre del robot y Wake Word principal (por defecto: `"Nelson"`).
-- `WAKE_WORD_THRESHOLD` (*int*): Similitud mínima (0–100) aceptada para el wake word (`70`).
-- `MODEL_SIZE` (*str*): Variante de Faster-Whisper a cargar (`"small"`).
-- `COMPUTE_TYPE` (*str*): Precisión numérica en GPU (`"float16"`).
-- `DEVICE_WHISPER` (*str*): Dispositivo preferente para inferencia (`"cuda"` con fallback automático a `"cpu"`).
-- `INTENT_THRESHOLD` (*int*): Umbral mínimo de puntuación difusa para clasificar intención (`75`).
-- `AMBIGUEDAD_MARGEN` (*int*): Diferencia mínima requerida entre el 1° y 2° mejor candidato para descartar ambigüedad (`8`).
-- `SAMPLE_RATE` (*int*): Frecuencia de muestreo de captura PCM (`16000` Hz).
-- `VAD_FRAME_SAMPLES` (*int*): Tamaño de ventana para Silero VAD (`512` muestras / 32 ms).
-- `TIEMPO_INACTIVIDAD_MAX` (*int*): Segundos sin comandos antes de activar el patrullaje de vigilancia facial (`45`).
-- `DIR_IP` (*str*): Dirección IP del robot AiNex en la red local.
-- `ROBOT_PORT` (*int*): Puerto TCP del servidor de control del robot (`9000`).
+Referencia técnica de configuración, clases y métodos públicos de **`voice_system/pc_client/`**, **`voice_system/robot_embedded/`** y **`rl_simulation/perception/`**.
 
 ---
 
-## 2. Módulo `core`
+## 1. Configuración (`voice_system/pc_client/config/settings.py`)
+
+| Variable | Por Defecto | Env Var | Descripción |
+|---|---|---|---|
+| `ROBOT_BACKEND` | `"physical"` | `ROBOT_BACKEND` | `"physical"` o `"simulation"` (forza `127.0.0.1`). |
+| `DIR_IP` / `ROBOT_PORT` | `"192.168.149.1"` / `9000` | `ROBOT_IP`, `ROBOT_PORT` | Dirección y puerto TCP del robot. |
+| `CAMERA_PORT` / `CAMERA_TOPIC` | `8080` / `"/camera/image_raw"` | `CAMERA_PORT`, `CAMERA_TOPIC` | Puerto HTTP y tópico ROS de cámara. |
+| `DEPTH_BACKEND` | `"depth_anything_metric"` | `DEPTH_BACKEND` | `"depth_anything_metric"`, `"depth_anything_relative"` o `"midas_orion"`. |
+| `DEPTH_DEVICE` | `"auto"` | `DEPTH_DEVICE` | `"auto"` (CUDA → CPU), `"cuda"` o `"cpu"`. |
+| `EXPLORE_SHOW_HUD` | `True` | `EXPLORE_SHOW_HUD` | Activa (`1`) o desactiva (`0`) la ventana OpenCV en `"explora"`. |
+| `EXPLORE_HUD_HEATMAP` | `True` | `EXPLORE_HUD_HEATMAP` | Muestra el panel lateral de profundidad 3D al abrir el HUD. |
+| `MAX_FRAME_AGE_S` | `1.2` | `MAX_FRAME_AGE_S` | Tiempo máximo sin video fresco antes de enviar `parar`. |
+| `GOOGLE_TIMEOUT_SEG` | `1.8` | `GOOGLE_TIMEOUT_SEG` | Timeout de Google Speech antes de usar Whisper local (y enfriamiento `60 s`). |
+| `NOMBRE_ROBOT` | `"Nelson"` | — | Wake word principal (`WAKE_WORD_THRESHOLD = 70`). |
+| `MODEL_SIZE` / `COMPUTE_TYPE` | `"small"` / `"float16"` | — | Configuración Faster-Whisper en GPU CUDA. |
+| `TIEMPO_INACTIVIDAD_MAX` | `45` | — | Segundos de reposo antes de lanzar vigilancia facial YuNet. |
+
+---
+
+## 2. Subsistema de Voz (`voice_system/pc_client/`)
 
 ### `core.audio_capture.AudioCapture`
-Maneja la captura de micrófono en hardware y la segmentación temporal de voz con Silero VAD.
-
-#### Métodos:
-- `__init__(segmentos_pendientes_queue: queue.Queue)`
-  - *Parámetros:* Cola de destino donde se depositarán los segmentos de voz procesados `(bytes, timestamp)`.
-- `iniciar_captura() -> None`
-  - Abre el flujo `sounddevice.RawInputStream` en bucle concurrente no bloqueante. Emite tensores al iterador Silero VAD y detecta los eventos `start` y `end`.
-- `detener() -> None`
-  - Marca la bandera de finalización para cerrar limpiamente el stream de audio.
-
----
+- `AudioCapture(segmentos_pendientes_queue)` — Captura PCM `16 kHz` (`512` muestras / `32 ms`) con **Silero VAD ONNX**.
+- `iniciar_captura() -> None` / `detener() -> None`.
 
 ### `core.stt_engine.STTEngine`
-Motor híbrido de conversión de voz a texto.
-
-#### Métodos:
-- `__init__()`
-  - Inicializa el modelo `faster_whisper.WhisperModel` en GPU CUDA (o fallback en CPU) y un `ThreadPoolExecutor` con 4 trabajadores.
-- `transcribir_audio(audio_bytes: bytes) -> tuple[str, str]`
-  - Envía la tarea en paralelo a Google Speech Recognition y Faster-Whisper.
-  - *Retorna:* `(texto_transcrito, motor_usado)`. Ejemplo: `("nelson saluda", "google (audio 1.5s, resp 0.42s)")`.
-
----
+- `transcribir_audio(audio_bytes: bytes) -> tuple[str, str]` — Ejecuta Faster-Whisper CUDA y Google Speech en paralelo.
+- `_es_parada_emergencia(texto: str) -> bool` — Si Whisper detecta `"para"`, `"detente"`, `"stop"`, `"alto"` o `"quieto"`, retorna de inmediato (`whisper[small]-emergencia`) sin esperar el timeout de Google.
 
 ### `core.nlp_engine.NLPEngine`
-Procesamiento lingüístico, normalización fonética y clasificación de intenciones.
-
-#### Métodos:
 - `normalizar_texto(texto: str) -> str`
-  - *Estático.* Convierte a minúsculas, elimina signos de puntuación, tildes (descomposición NFD) y colapsa espacios.
 - `contiene_wake_word(texto_norm: str) -> tuple[bool, str | None]`
-  - Evalúa cada palabra contra `NOMBRE_ROBOT` usando `fuzz.ratio`.
-  - *Retorna:* `(True, palabra_coincidente)` si supera `WAKE_WORD_THRESHOLD`.
 - `quitar_wake_word(texto_norm: str, palabra_detectada: str) -> str`
-  - Remueve el wake word detectado para aislar el comando de acción puro.
-- `clasificar_intencion(texto_norm: str) -> tuple[str | None, float, bool]`
-  - Compara la frase contra el corpus canónico mediante `process.extract` con `fuzz.WRatio`.
-  - *Retorna:* `(intent_id, score, es_ambiguo)`.
+- `clasificar_intencion(texto_norm: str) -> tuple[str | None, float, bool]` — Matching difuso RapidFuzz (`INTENT_THRESHOLD = 75`, `AMBIGUEDAD_MARGEN = 8`) sobre las 25 intenciones de `config/intents.py`.
 - `es_orden_de_parar(texto_norm: str) -> bool`
-  - Chequeo de seguridad con `fuzz.ratio` contra variantes de parada para evitar falsos positivos por substrings.
-
----
 
 ### `core.tts_engine.TTSEngine`
-Síntesis de voz asíncrona hacia los altavoces locales.
-
-#### Métodos:
-- `speak(texto: str) -> None`
-  - Despacha en un hilo demonio (`daemon=True`) la reproducción del texto utilizando la API nativa de Windows `SAPI.SpVoice` con fallback a `pyttsx3`.
-
----
+- `speak(texto: str) -> None` — Síntesis asíncrona en hilo demonio vía Windows `SAPI.SpVoice` (fallback `pyttsx3`).
 
 ### `core.vigilancia_facial_yunet`
-Módulo de detección facial con OpenCV YuNet ONNX.
+- `detectar_rostro_en_imagen(ruta_imagen: str) -> tuple[bool, int, float]` — Inferencia OpenCV YuNet ONNX (`<15 ms`).
+- `ejecutar_ronda_vigilancia_yunet(controlador, funcion_tomar_foto, funcion_saludar, cancelar_evento=None)` — Barrido cancelable en cualquier instante por voz; pausa de estabilización adaptada (`0.95 s` en físico, `0.50 s` en sim).
 
-#### Funciones:
-- `detectar_rostro_en_imagen(ruta_imagen: str) -> tuple[bool, int, float]`
-  - Ejecuta la red neuronal convolucional sobre la imagen especificada.
-  - *Retorna:* `(hay_rostro, numero_rostros, tiempo_ms)`.
-- `ejecutar_ronda_vigilancia_yunet(controlador, funcion_tomar_foto, funcion_saludar) -> None`
-  - Inclina la cámara hacia arriba, inspecciona las posiciones `['izquierda', 'centro', 'derecha']` y ejecuta la rutina de saludo si encuentra al menos un rostro humano.
+### `llm.ollama_client.OllamaClient` *(Bajo Demanda v2.1)*
+- `precalentar_modelo(keep_alive: str = "2m") -> bool` — Llamado únicamente en paralelo al iniciar `"Nelson, describe"` (no al arranque).
+- `identificar_persona(imagen_base64: str, keep_alive: str = "0") -> str` — Describe la escena panorámica con `qwen2.5vl:3b` y libera automáticamente la VRAM (`keep_alive="0"`).
+- `descargar_modelo(timeout: float = 2.0) -> None` — Fuerza descarga inmediata de Ollama en VRAM (usado antes de `"explora"` y al cerrar la app).
+*(El antiguo método `preguntar_direccion()` fue eliminado al migrar `"explora"` a Sim-to-Real RL).*
 
----
-
-## 3. Módulo `llm`
-
-### `llm.ollama_client.OllamaClient`
-Cliente HTTP para el servidor de inferencia local Ollama ejecutando `qwen2.5vl:3b`.
-
-#### Métodos:
-- `consultar(prompt: str, imagen_base64: str, temperature=0.0, num_predict=10, stop=None) -> str`
-  - Envía la solicitud multimodal a `/api/generate`.
-- `preguntar_direccion(imagen_base64: str) -> str`
-  - *Perfil Estricto de Navegación:* `temperature=0.0`, `num_predict=10`, `stop=["\n", "."]`.
-  - Analiza el piso en el panorama tri-seccional y responde estrictamente `"adelante"`, `"izquierda"`, `"derecha"` o `"atras"`.
-- `identificar_persona(imagen_base64: str) -> str`
-  - *Perfil Descriptivo:* `temperature=0.3`, `num_predict=80`, `stop=[]`.
-  - Genera una descripción natural en español de la escena visible frente al robot.
+### `robot.robot_client.RobotClient` y `robot.vision.RobotVision`
+- `RobotClient`: `enviar_comando(cmd)`, `mover_camara(pos)`, `inclinar_camara(inc)`, `centrar_cabeza(forzar=False)`, `cerrar()`.
+- `RobotVision`: `tomar_foto(nombre)`, `capturar_tres_fotos(detener_evento, en_blanco_y_negro=False)`, `convertir_imagen_a_base64(ruta)`.
 
 ---
 
-## 4. Módulo `robot`
+## 3. Percepción Sim-to-Real y HUD (`rl_simulation/perception/`)
 
-### `robot.robot_client.RobotClient`
-Cliente de sockets TCP con Keep-Alive y reintentos.
+### `depth_bridge.LatestHttpFrameReader`
+- `LatestHttpFrameReader(host, port, poll_hz=20.0, timeout_s=0.8, camera_topic="/camera/image_raw")`
+- `start()` / `stop()` / `get_latest_frame() -> tuple[np.ndarray | None, float]` / `fetch_once() -> np.ndarray | None`.
 
-#### Métodos:
-- `enviar_comando(direccion: str) -> None`
-  - Envía `<direccion>\n` con reconexión automática transparente.
-- `mover_camara(posicion: str) -> None`
-  - Envía `servo_<posicion>\n` y espera 1.2 segundos para la estabilización inercial del cuello.
-- `inclinar_camara(inclinacion: str) -> None`
-  - Envía `servo_<inclinacion>\n` (ej: `arriba`, `frente`).
-- `cerrar() -> None`
-  - Cierra de forma segura el descriptor del socket.
+### `depth_bridge.DepthPerceptionBridge`
+- `DepthPerceptionBridge(backend="depth_anything_metric", device="auto", gpu_mem_limit_mb=768, lazy_load=True, ...)`
+- Atributo `active_provider`: `"CUDA"`, `"DML"`, `"CPU"` o `"UNLOADED"`.
+- `process_frame(rgb_uint8: np.ndarray, return_depth_map: bool = False) -> DepthSectorResult` — Retorna 16 sectores normalizados `[0, 1]`, `min_distance_m`, `latency_ms`, `backend` y opcionalmente `depth_map (H, W)`.
+- `estimate_static_clearance(rgb_uint8, lateral_scan=True) -> float` — Lectura sin estado para `HEAD_SCAN` compensando inclinación lateral (`-21.9°`).
+- `reset()` — Limpia historial de mediana/IIR y escala de piso.
+- `close()` — Destruye la sesión ONNX Runtime y libera inmediatamente la VRAM CUDA.
+
+### `explore_controller.ExploreSim2RealController`
+- `compute_command(depth_sectors, imu_roll_pitch_wz=(0.0, 0.17, 0.0), deterministic=True) -> ExploreCommand`
+- `apply_head_scan_result(left_clearance_m, right_clearance_m) -> float`
+- `ExploreCommand.to_tcp_line() -> str` — Formatea `"vel <a_vx> <a_vy> <a_w>"`.
+
+### `explore_hud.ExploreHUD`
+- `ExploreHUD(frame_reader, window_name=..., show_heatmap=True, target_fps=25.0)` — Hilo OpenCV independiente.
+- `start()` / `stop()` / `update_telemetry(HudTelemetry)` / propiedades `is_running`, `closed_by_user`.
+- `render_hud_frame(rgb, telemetry=None, show_heatmap=True, hud_fps=0.0) -> np.ndarray` — Función pura reutilizable.
 
 ---
 
-### `robot.vision.RobotVision`
-Manipulación de imagen y captura desde la cámara IP de ROS.
+## 4. Servidor Embebido (`voice_system/robot_embedded/T800_gait_client.py`)
 
-#### Métodos:
-- `tomar_foto(nombre_archivo: str) -> str | None`
-  - Adquiere un fotograma nítido desde el stream MJPEG.
-- `capturar_tres_fotos(detener_evento: threading.Event) -> str | None`
-  - Ejecuta el ciclo motor de cuello (izq, centro, der), captura los 3 frames, aplica **CLAHE** y ensambla el panorama cuadrado de 960x960 px.
-- `convertir_imagen_a_base64(ruta_imagen: str) -> str`
-  - *Estático.* Codifica la imagen binaria en string base64 para el payload del VLM.
+- `parse_vel_command(comando: str) -> tuple[float, float, float] | None`
+- `map_vel_to_physical_gait(a_vx, a_vy, a_w, ...) -> tuple[int, float, float, float]`
+- `VelSmoother`: suavizado biomecánico (`gear=3` constante, acoplamiento continuo `x ↔ rot`, pausa neutra `0.30 s` en inversión de signo).
+- `ImuBalanceGuard`: suscriptor ROS `/imu` (`11°` umbral preventivo → pausa neutra `0.45 s` hasta `< 5.5°`).
+- `VelWatchdog`: parada de seguridad automática si transcurren `> 1.8 s` sin comandos `vel`.

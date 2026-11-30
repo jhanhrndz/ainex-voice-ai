@@ -1,119 +1,74 @@
-# 📡 Especificación del Protocolo de Comunicación y Red
+# 📡 Especificación del Protocolo de Comunicación y Seguridad de Red
 
-Este documento define la especificación técnica del protocolo de red implementado para la comunicación bidireccional entre la estación de trabajo PC Host y el robot humanoide **AiNex**.
+Este documento define los canales TCP (`9000`) y HTTP (`8080`) usados entre el PC Host (`voice_system/pc_client/` + `rl_simulation/perception/`) y el nodo destino (**Raspberry Pi física** o **Servidor MuJoCo loopback**).
 
 ---
 
-## 1. Topología de Red y Arquitectura de Canales
-
-El sistema utiliza dos canales de red independientes sobre el protocolo IP (IPv4):
+## 1. Topología de Canales
 
 ```mermaid
 graph LR
-    subgraph PC_Host["PC Host (Estación de Cómputo)"]
-        CLI["Socket Client (robot_client.py)"]
-        CV["OpenCV VideoCapture (vision.py)"]
+    subgraph PC["PC Host (Windows 11 / GPU)"]
+        CLI["RobotClient (TCP Keep-Alive)"]
+        RDR["LatestHttpFrameReader (1 conexión MJPEG persistente)"]
+        VIS["RobotVision (/snapshot o MJPEG para 'describe'/YuNet)"]
     end
 
-    subgraph Robot["Robot AiNex (Raspberry Pi 4B)"]
-        SRV["Socket Server: Port 9000 (T800_gait_client.py)"]
-        STREAM["Web Video Server: Port 8080 (ROS camera node)"]
+    subgraph Destino["Robot Físico (192.168.149.1) o MuJoCo (127.0.0.1)"]
+        SRV["Puerto TCP 9000 (T800_gait_client.py / InteractiveVoiceSimulationServer)"]
+        CAM["Puerto HTTP 8080/8085 (web_video_server / SyntheticCameraServer)"]
     end
 
-    CLI <==|Canal 1: TCP Socket (Comandos bidireccionales)|==> SRV
-    CV <---|Canal 2: HTTP/MJPEG (Flujo de video cámara)|--- STREAM
+    CLI <==|Comandos discretos + vel 10 Hz|==> SRV
+    RDR <---|HTTP MJPEG /stream?topic=/camera/image_raw|--- CAM
+    VIS <---|HTTP /snapshot o /stream|--- CAM
 ```
 
-- **Canal de Control y Telemetría:** Conexión TCP orientada a conexión en el puerto `9000`.
-- **Canal de Visión Computacional:** Flujo HTTP MJPEG en el puerto `8080` transmitiendo el tópico ROS `/camera/image_raw`.
+### Guardia de Aislamiento de Red (`ROBOT_BACKEND`)
+- **`ROBOT_BACKEND=physical` (por defecto):** permite conectar a `ROBOT_IP` en LAN/Hotspot (`192.168.149.1`).
+- **`ROBOT_BACKEND=simulation`:** `RobotClient` **bloquea cualquier IP que no sea `127.0.0.1` o `localhost`**, garantizando que pruebas de simulación nunca envíen comandos accidentales al robot físico.
 
 ---
 
-## 2. Especificación del Canal de Control (Puerto 9000)
+## 2. Canal de Control TCP (Puerto `9000`)
 
-### 2.1. Formato de Trama (Payload Format)
-- **Protocolo de Transporte:** TCP (Transmission Control Protocol).
-- **Codificación:** UTF-8 / ASCII plano.
-- **Delimitador de Fin de Mensaje:** Carácter de salto de línea `\n` (LF - 0x0A).
-- **Estructura:**
-  ```text
-  <COMANDO_STRING>\n
-  ```
-  *Ejemplo:* `guardia\n`, `adelante\n`, `servo_arriba\n`.
+- **Codificación:** UTF-8 / ASCII plano delimitado por salto de línea `\n` (`0x0A`).
+- **TCP Keep-Alive:** activo a nivel de socket (`SIO_KEEPALIVE_VALS (1, 5000, 2000)` en Windows; `TCP_KEEPIDLE=5s`, `TCP_KEEPINTVL=2s` en Linux).
+- **Reconexión Thread-Safe (`RobotClient`):** ante `ConnectionResetError` / `BrokenPipeError`, cierra el socket y realiza hasta 3 reintentos controlados sin interrumpir el hilo de voz.
 
-### 2.2. Configuración de TCP Keep-Alive
-Para evitar que switches de red, routers Wi-Fi o firewalls cierren silenciosamente sockets inactivos por timeout NAT, se implementó Keep-Alive activo a nivel de kernel:
-
-#### En Windows (PC Host):
-Se utiliza la llamada de control de entrada/salida `SIO_KEEPALIVE_VALS`:
-```python
-nuevo_sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-# Sondeo tras 5000 ms de inactividad, con reintentos cada 2000 ms
-if hasattr(socket, 'SIO_KEEPALIVE_VALS'):
-    nuevo_sock.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 5000, 2000))
+### 2.1. Comandos de Nivel 1: Marcha Continua Sim-to-Real (`vel`) y Seguridad
+Usado a **`10 Hz`** (GPU) durante `"Nelson, explora"`:
+```text
+vel <a_vx> <a_vy> <a_w>\n
 ```
+- Valores normalizados en **`[-1.0, +1.0]`**:
+  - `a_vx`: velocidad frontal (`-1.0` = `0.0 m/paso` giro en sitio; `+1.0` = `VEL_MAX_X_AMP = 0.020 m/paso`).
+  - `a_vy`: desplazamiento lateral (en físico `VEL_MAX_Y_AMP = 0.0` para evitar inestabilidad lateral).
+  - `a_w`: giro (`+` izquierda, `-` derecha; mapeado a `±5.5°` en físico con suavizado `VelSmoother` y pausa neutra de `0.30 s` en inversión de signo).
+- **`VelWatchdog` (`1.8 s`):** si dejan de llegar tramas `vel` por pérdida de Wi-Fi o caída del cliente, el servidor detiene automáticamente la marcha.
+- **Fail-safe de desconexión y `SIGTERM`:** al cerrarse el socket cliente o detenerse el servicio, ejecuta `parar` de inmediato.
 
-#### En Linux (Robot):
-Se configuran las banderas `SO_KEEPALIVE`, `TCP_KEEPIDLE` (5s) y `TCP_KEEPINTVL` (2s).
+### 2.2. Comandos de Nivel 1: Marcha Discreta y Cabeza
+| Comando TCP | Acción |
+|---|---|
+| `adelante`, `atras`, `izquierda`, `derecha` | Marcha o giro continuo con `GaitManager` / `SimulatedGaitManager`. |
+| `parar` | **Parada de emergencia:** detiene piernas, resetea `VelSmoother` y watchdog. |
+| `servo_centro` / `servo_frente` | Centra cabeza (Pan `500`, Tilt `500`). |
+| `servo_explora` | Inclina cámara al ángulo de exploración (`480` físico / `430` sim). |
+| `servo_arriba` / `servo_abajo` | Tilt vertical (`630` para vigilancia facial / `350` mirar abajo). |
+| `servo_izquierda` / `servo_derecha` | Paneo horizontal suave (`1100 ms` desde centro, `1800 ms` extremo a extremo). |
 
-### 2.3. Mecanismo de Reconexión Automática y Tolerancia a Fallos
-El cliente en `pc_client/robot/robot_client.py` implementa un envoltorio thread-safe con cerrojo (`threading.Lock`):
-- Si ocurre una desconexión accidental (`ConnectionResetError`, `BrokenPipeError` o `OSError`), el cliente captura la excepción inmediatamente.
-- Cierra de forma segura el descriptor de archivo residual.
-- Ejecuta hasta **3 intentos de reconexión consecutiva** con retardos exponenciales controlados (0.5s, 0.3s) antes de declarar el enlace caído, preservando la continuidad del sistema sin interrumpir la interfaz de voz.
-
----
-
-## 3. Catálogo de Comandos del Socket
-
-### 3.1. Movimientos de Marcha y Dirección
-| Comando | Nivel Despachador | Acción Ejecutada |
-|---|:---:|---|
-| `adelante\n` | Nivel 1 (Hardware) | Inicia marcha frontal con GaitManager. |
-| `atras\n` | Nivel 1 (Hardware) | Inicia retroceso continuo con GaitManager. |
-| `izquierda\n` | Nivel 1 (Hardware) | Giro continuo hacia el flanco izquierdo. |
-| `derecha\n` | Nivel 1 (Hardware) | Giro continuo hacia el flanco derecho. |
-| `parar\n` | Nivel 1 (Hardware) | **Parada de emergencia:** Frena marcha y cancela bucles activos. |
-
-### 3.2. Control de Pan / Tilt de Cuello (Cámara)
-| Comando | Nivel Despachador | Acción Ejecutada |
-|---|:---:|---|
-| `servo_frente\n` | Nivel 1 (Hardware) | Centra la cabeza (Pan: 500, Tilt: 500). |
-| `servo_arriba\n` | Nivel 1 (Hardware) | Inclina la cabeza hacia arriba (Tilt: 630) para buscar rostros. |
-| `servo_abajo\n` | Nivel 1 (Hardware) | Inclina la cabeza hacia abajo (Tilt: 350) para revisar obstáculos. |
-| `servo_izquierda\n` | Nivel 1 (Hardware) | Gira la cabeza 45° a la izquierda (Pan: 680) para barrido panorámico. |
-| `servo_derecha\n` | Nivel 1 (Hardware) | Gira la cabeza 45° a la derecha (Pan: 320) para barrido panorámico. |
-
-### 3.3. Acciones Personalizadas (Custom Actions)
-| Comando | Nivel Despachador | Archivo Invocado |
-|---|:---:|---|
-| `guardia\n` | Nivel 2 (Dinámico) | `custom_actions/guardia.py` |
-| `victoria\n` | Nivel 2 (Dinámico) | `custom_actions/victoria.py` |
-| `senala\n` | Nivel 2 (Dinámico) | `custom_actions/senala.py` |
-| `aplauso\n` | Nivel 2 (Dinámico) | `custom_actions/aplauso.py` |
-| `pensativo\n` | Nivel 2 (Dinámico) | `custom_actions/pensativo.py` |
-| `reverencia\n` | Nivel 2 (Dinámico) | `custom_actions/reverencia.py` |
-| `duda\n` | Nivel 2 (Dinámico) | `custom_actions/duda.py` |
-| `meme_67\n` | Nivel 2 (Dinámico) | `custom_actions/meme_67.py` |
-| `levanta_mano\n`| Nivel 2 (Dinámico) | `custom_actions/levanta_mano.py` |
-
-### 3.4. Cinemáticas de Fábrica (ActionGroups Hiwonder)
-| Comando | Nivel Despachador | Archivo Invocado |
-|---|:---:|---|
-| `greet\n` | Nivel 3 (Oficial) | `ActionGroups/greet.d6a` |
-| `twist\n` | Nivel 3 (Oficial) | `ActionGroups/twist.d6a` |
-| `wave\n` | Nivel 3 (Oficial) | `ActionGroups/wave.d6a` |
-| `right_shot\n`| Nivel 3 (Oficial) | `ActionGroups/right_shot.d6a` |
-| `stand\n` | Nivel 3 (Oficial) | `ActionGroups/stand.d6a` |
-| `walk_ready\n`| Nivel 3 (Oficial) | `ActionGroups/walk_ready.d6a` |
-| `lie_to_stand\n`| Nivel 3 (Oficial) | `ActionGroups/lie_to_stand.d6a` |
+### 2.3. Comandos de Nivel 2 (`custom_actions/*.py`) y Nivel 3 (`ActionGroups/*.d6a`)
+- **Nivel 2 (Python dinámico):** `guardia`, `victoria`, `senala`, `aplauso`, `pensativo`, `reverencia`, `duda`, `meme_67`, `levanta_mano`.
+- **Nivel 3 (`.d6a` oficiales):** `greet`, `twist`, `wave`, `right_shot`, `stand`, `walk_ready`, `lie_to_stand`, `recline_to_stand`, `hand_back`.
+- **Nivel 4 (Fail-Safe):** comandos no reconocidos se registran sin cerrar el socket.
 
 ---
 
-## 4. Especificación del Canal de Visión (Puerto 8080)
+## 3. Canal de Visión HTTP (Puerto `8080` / `8085`)
 
-- **URL de Conexión:** `http://<IP_ROBOT>:8080/stream?topic=/camera/image_raw`
-- **Formato de Compresión:** MJPEG (Motion JPEG over HTTP Multipart).
-- **Consumo en Cliente (`vision.py`):**
-  - Utiliza `cv2.VideoCapture(url)` con limpieza de búfer (`time.sleep(0.8)`) para asegurar que el frame adquirido corresponda exactamente al instante posterior a la estabilización del cuello del robot y no a un búfer residual.
-  - Para el ensamblado panorámico en el modo exploración, se redimensionan los 3 fotogramas a `320x240` px, se concatenan horizontalmente (`960x240`), se aplica ecualización adaptativa de histograma (**CLAHE**) para normalizar la iluminación y se añade padding simétrico para formar una imagen cuadrada perfecta (`960x960`) optimizada para la relación de aspecto del modelo **Qwen2.5-VL**.
+- **Endpoints soportados:**
+  - Preferido en exploración (`LatestHttpFrameReader`): **`GET /stream?topic=/camera/image_raw`** (una única conexión MJPEG persistente que descarta frames rezagados y evita acumulación de sockets `CLOSE-WAIT` en `web_video_server`).
+  - Fallback / capturas puntuales: `GET /snapshot?topic=/camera/image_raw`, `/snapshot`, `/snapshot.jpg`.
+- **Guardia de frescura de video (`MAX_FRAME_AGE_S = 1.2 s`):** si no llega ningún frame fresco en `1.2 s` durante `"explora"`, el cliente envía `parar` preventivamente hasta que el stream se recupere.
+- **Ensamblado panorámico (`"Nelson, describe"`):** `RobotVision.capturar_tres_fotos()` barre izquierda/centro/derecha respetando el margen de asentamiento físico del servo suave, aplica ecualización **CLAHE** y ensambla el panorama cuadrado `960×960` para `qwen2.5vl:3b`.

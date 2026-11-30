@@ -1,146 +1,99 @@
-# 🚀 Guía de Despliegue, Configuración e Instalación en Producción
+# 🚀 Guía de Instalación, Despliegue y Solución de Problemas
 
-Esta guía contiene los pasos necesarios para instalar, configurar y desplegar el sistema desde cero tanto en la estación de trabajo PC Host como en el sistema embebido del robot humanoide **AiNex**.
-
----
-
-## 1. Requisitos de Infraestructura y Red
-
-### 1.1. Topología de Red
-- La PC Host y el robot deben estar conectados a la **misma red de área local (LAN)** (mediante router Wi-Fi de 5 GHz o switch Ethernet).
-- Se recomienda asignar una **IP estática** o reserva DHCP al robot (por ejemplo: `192.168.1.13` o `192.168.149.1`).
-
-### 1.2. Puertos de Red Requeridos
-Asegúrate de que los siguientes puertos no estén bloqueados por firewalls:
-- `TCP 9000`: Canal de comandos del servidor `T800_gait_client.py`.
-- `TCP 8080`: Flujo de video MJPEG de la cámara ROS (`web_video_server`).
-- `TCP 22`: Acceso SSH para administración remota y transferencia SCP.
-- `TCP 11434`: API local de Ollama en la PC Host.
+Esta guía detalla la instalación limpia del entorno en el **PC Host (Windows 11 + GPU NVIDIA)**, el despliegue automatizado al **robot físico Nelson (Raspberry Pi 4B / ROS Noetic)** y la configuración de red dual.
 
 ---
 
-## 2. Configuración de la Estación de Trabajo (PC Host)
+## 1. Requisitos de Infraestructura y Puertos
 
-### 2.1. Prerrequisitos de Software
-- **Sistema Operativo:** Windows 10/11 (64-bit) o Ubuntu 22.04 LTS.
-- **Python:** Versión `3.10.x` o superior.
-- **Drivers de GPU:** NVIDIA CUDA Toolkit 11.8 o 12.x con controladores actualizados.
-- **Ollama:** Descargar e instalar desde [ollama.ai](https://ollama.ai/).
+| Recurso | Especificación |
+|---|---|
+| **PC Host** | Windows 10/11 64-bit, Python `3.13` (o `3.10+`), GPU NVIDIA CUDA (probado en GTX 1650 Ti 4 GB VRAM, 24 GB RAM). |
+| **CUDA en PC** | NVIDIA CUDA Toolkit `v13.0` (`C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.0\bin\x64`) + `nvidia-cudnn-cu12` / `nvidia-cublas-cu12` en `.venv`. |
+| **Ollama (PC)** | Instalado en `http://127.0.0.1:11434` con modelo `qwen2.5vl:3b` (se usa bajo demanda solo en `"describe"`). |
+| **Robot Embebido** | Raspberry Pi 4B con Ubuntu 20.04 LTS + ROS Noetic + `nelson_control.service` + `web_video_server`. |
+| **Puertos** | `TCP 9000` (control robot), `TCP 8080`/`8085` (cámara MJPEG), `TCP 22` (SSH/SCP), `TCP 11434` (Ollama local). |
 
-### 2.2. Instalación del Entorno Virtual y Dependencias
-Abre una terminal de PowerShell (o Bash) en el directorio del proyecto:
+---
+
+## 2. Instalación en el PC Host (`rl_simulation/.venv`)
+
+El entorno unificado `rl_simulation/.venv` contiene tanto el stack de simulación/RL como el cliente de voz y la aceleración GPU:
 
 ```powershell
-# 1. Crear el entorno virtual de Python
-python -m venv .venv
+# 1. Crear y activar el entorno virtual
+python -m venv rl_simulation\.venv
+.\rl_simulation\.venv\Scripts\Activate.ps1
 
-# 2. Activar el entorno virtual
-# En Windows:
-.\.venv\Scripts\Activate.ps1
-# En Linux:
-source .venv/bin/activate
+# 2. Instalar dependencias de RL/Simulación y Voz
+pip install -r rl_simulation\requirements_rl.txt
+pip install -r voice_system\requirements_voice.txt
 
-# 3. Instalar PyTorch con aceleración CUDA
-# (Ajustar según la versión de CUDA instalada, ejemplo para CUDA 12.1):
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+# 3. Asegurar inferencia de profundidad en GPU (sin conflicto con onnxruntime CPU)
+pip uninstall -y onnxruntime
+pip install onnxruntime-gpu
 
-# 4. Instalar las dependencias del proyecto
-pip install -r requirements.txt
-```
-
-### 2.3. Configuración y Pre-calentamiento del Modelo VLM
-Descarga el modelo de visión multimodal en Ollama:
-```powershell
+# 4. Descargar el modelo VLM bajo demanda para el comando "Nelson, describe"
 ollama pull qwen2.5vl:3b
-```
-Verifica que el servicio esté corriendo en segundo plano:
-```powershell
-curl http://localhost:11434/api/tags
+
+# 5. Verificar entorno y pruebas automatizadas
+.\rl_simulation\.venv\Scripts\python.exe rl_simulation\scripts\verify_rl_ready.py
+.\rl_simulation\.venv\Scripts\python.exe -m pytest rl_simulation\tests -q
 ```
 
-### 2.4. Ajuste de Parámetros de Red
-Edita `pc_client/config/settings.py` e ingresa la dirección IP de tu robot:
-```python
-DIR_IP = '192.168.1.13' # Dirección IP asignada al AiNex
-ROBOT_PORT = 9000
+> [!NOTE]
+> `DepthPerceptionBridge` registra automáticamente `CUDA\v13.0\bin\x64` y `Lib\site-packages\nvidia\*\bin` en Windows al cargar `CUDAExecutionProvider`, y cae de forma transparente a `CPUExecutionProvider` si no hay GPU NVIDIA disponible.
+
+---
+
+## 3. Despliegue Automatizado en el Robot Físico Nelson (SSH/SCP)
+
+El proyecto incluye **`rl_simulation/scripts/deploy_robot_server.ps1`**, que realiza de forma segura:
+1. Respaldo con marca de tiempo del `T800_gait_client.py` anterior en la Raspberry Pi.
+2. Subida vía SCP de `voice_system/robot_embedded/T800_gait_client.py` a `/home/ubuntu/ros_ws/src/ainex_tutorial/scripts/gait_control/`.
+3. Verificación de sintaxis remota (`python3 -m py_compile`).
+4. Reinicio controlado de **`nelson_control.service`** y comprobación del puerto TCP `9000`.
+
+```powershell
+# Con la PC conectada al Wi-Fi/Hotspot de Nelson (192.168.149.1):
+.\rl_simulation\scripts\deploy_robot_server.ps1 -RobotIP 192.168.149.1
+```
+
+### Comandos útiles de diagnóstico en la Raspberry Pi (`ssh ubuntu@192.168.149.1`)
+```bash
+# Ver estado del servicio de control
+sudo systemctl status nelson_control.service
+
+# Ver logs en vivo del servidor TCP y guardia /imu
+journalctl -u nelson_control.service -f
+
+# Reiniciar manualmente tras un cambio
+sudo systemctl restart nelson_control.service
+
+# Verificar cámara ROS (debe haber 1 solo suscriptor estable en modo MJPEG)
+curl -I "http://127.0.0.1:8080/snapshot?topic=/camera/image_raw"
 ```
 
 ---
 
-## 3. Configuración del Robot Embebido (AiNex - Raspberry Pi)
+## 4. Configuración de Red Dual en Windows (Hotspot del Robot + Cable con Internet)
 
-### 3.1. Transferencia de Archivos al Robot
-Desde tu PC Host, transfiere los archivos necesarios a la ruta de trabajo de ROS del robot mediante SCP:
-
-```powershell
-# Transferir el script servidor y la carpeta de acciones personalizadas
-scp robot_embedded/T800_gait_client.py ubuntu@<IP_ROBOT>:/home/ubuntu/ros_ws/src/ainex_tutorial/scripts/gait_control/
-scp -r robot_embedded/custom_actions ubuntu@<IP_ROBOT>:/home/ubuntu/ros_ws/src/ainex_tutorial/scripts/gait_control/
-scp robot_embedded/ainex-gait.service ubuntu@<IP_ROBOT>:/home/ubuntu/
-```
-
-### 3.2. Configuración del Demonio `systemd` (Arranque Automático)
-Accede por SSH a la Raspberry Pi del robot:
-```bash
-ssh ubuntu@<IP_ROBOT>
-```
-
-Instala y activa el servicio para que el servidor de control se inicie automáticamente cada vez que el robot se encienda:
-```bash
-# Copiar el archivo de servicio a la ruta del sistema
-sudo cp /home/ubuntu/ainex-gait.service /etc/systemd/system/
-
-# Recargar los demonios de systemd
-sudo systemctl daemon-reload
-
-# Habilitar el servicio en el inicio del sistema
-sudo systemctl enable ainex-gait.service
-
-# Iniciar el servicio inmediatamente
-sudo systemctl start ainex-gait.service
-
-# Verificar el estado operativo del servicio
-sudo systemctl status ainex-gait.service
-```
-
-### 3.3. Monitoreo y Diagnóstico del Servicio en el Robot
-Para observar en tiempo real los comandos que recibe el robot y la salida de los despachadores:
-```bash
-journalctl -u ainex-gait.service -f
-```
-
----
-
-## 4. Prueba de Humo y Puesta en Marcha (Smoke Test)
-
-Sigue esta lista de verificación para confirmar que todo el sistema opera correctamente:
-
-1. **Encendido:** Enciende el robot AiNex y espera 45 segundos a que la Raspberry Pi cargue Ubuntu, inicie `roscore` y active `ainex-gait.service`.
-2. **Ping de Red:** Desde la PC Host, ejecuta `ping <IP_ROBOT>` y verifica que la latencia sea <10 ms.
-3. **Flujo de Video:** Abre un navegador en la PC e ingresa a `http://<IP_ROBOT>:8080/stream?topic=/camera/image_raw`. Deberás ver la transmisión en vivo de la cámara.
-4. **Ejecución del Cliente:**
-   ```powershell
-   cd pc_client
-   python main.py
-   ```
-5. **Validación:**
-   - La terminal mostrará: `[INFO] Faster-Whisper cargado en GPU`, `[INFO] Silero VAD listo` y `[INFO] Conexión por socket establecida`.
-   - Di: *"Nelson, saluda"*. El robot deberá responder físicamente con el movimiento de bienvenida.
-   - Di: *"Nelson, ponte en guardia"*. El robot flexionará los codos y levantará los brazos en postura de boxeo.
-   - Di: *"Nelson, para"*. El robot se detendrá de inmediato.
+Si te conectas por **Wi-Fi al Hotspot de Nelson (`192.168.149.1`)** y al mismo tiempo usas **Ethernet o tethering USB** para tener internet (Google Speech):
+- `run_voice_physical.ps1` inspecciona automáticamente las rutas `0.0.0.0/0` de Windows.
+- Si Windows asigna menor métrica al Wi-Fi del robot, las consultas a internet salen por el Hotspot y Google Speech dará timeout (`1.8 s`, tras lo cual Whisper GPU toma el relevo).
+- Para priorizar tu cable de internet permanentemente sin perder conexión con `192.168.149.1`, ejecuta una sola vez en **PowerShell como Administrador**:
+  ```powershell
+  Set-NetIPInterface -InterfaceAlias "Wi-Fi" -InterfaceMetric 500
+  ```
 
 ---
 
 ## 5. Solución de Problemas Frecuentes (Troubleshooting)
 
-### Error: `No se pudo conectar al robot en 192.168.x.x:9000`
-- **Causa:** El servicio `ainex-gait.service` no está corriendo en el robot o la IP cambió.
-- **Solución:** Conéctate por SSH al robot y ejecuta `sudo systemctl restart ainex-gait.service`. Verifica con `hostname -I` la IP actual del robot.
-
-### Error: `CUDA out of memory` en la PC Host
-- **Causa:** La VRAM de la GPU está saturada por tener múltiples modelos cargados.
-- **Solución:** En `pc_client/config/settings.py`, cambia `MODEL_SIZE = "small"` por `"tiny"` o `"base"`, o define `DEVICE_WHISPER = "cpu"` para que Whisper use la memoria RAM convencional mientras Qwen2.5-VL utiliza la GPU.
-
-### Advertencia: `[Descartado por antigüedad] segmento de hace X.Xs`
-- **Causa:** La cola de audio se saturó porque el motor de transcripción tardó más del tiempo límite en procesar comandos continuos.
-- **Solución:** Es el mecanismo de protección del sistema para no procesar órdenes desfasadas. No requiere acción correctiva.
+| Síntoma | Causa Probable | Solución |
+|---|---|---|
+| `Puerto TCP 192.168.149.1:9000 no responde` | El robot aún está en el `sleep 20` de arranque o `nelson_control.service` detenido. | Espera 45 s desde encendido o ejecuta `sudo systemctl restart nelson_control.service`. |
+| `Depth` corre en `[CPU]` (~250 ms) en vez de `[CUDA]` (~19 ms) | Falta `onnxruntime-gpu` o CUDA Toolkit `v13.0` en Windows. | Reinstala `onnxruntime-gpu` (desinstalando antes `onnxruntime`) o ejecuta con `-DepthDevice cpu` temporalmente. |
+| `Google Speech excedió 1.8s` | Windows prioriza el Wi-Fi Hotspot de Nelson como puerta de enlace por defecto. | Whisper GPU seguirá funcionando normal; para reactivar Google en red dual, aplica `Set-NetIPInterface -InterfaceAlias "Wi-Fi" -InterfaceMetric 500`. |
+| Cámara congelada en el robot (`>1.2s sin frames`) | Microcorte Wi-Fi o caída de `web_video_server`. | El cliente frena automáticamente (`parar`); si persiste, reinicia el nodo de cámara en la Raspberry Pi. |
+| Error `CUDA out of memory` durante `"describe"` | Otra aplicación ocupa VRAM en la GPU de 4 GB. | Cierra procesos GPU externos; `"explora"` y `"describe"` nunca mantienen ambos modelos cargados simultáneamente gracias a `keep_alive="0"` y `depth_bridge.close()`. |

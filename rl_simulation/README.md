@@ -1,13 +1,9 @@
-# Subsistema 2: Gemelo Digital y Aprendizaje por Refuerzo (`rl_simulation/`)
+# Subsistema 2: Gemelo Digital, Aprendizaje por Refuerzo y Percepción Sim-to-Real (`rl_simulation/`)
 
-Entorno aislado de simulación física en **MuJoCo 4.0** y pipeline de **Aprendizaje por Refuerzo (RL)** para el robot humanoide **Hiwonder AiNex (Nelson)** de 24 grados de libertad (24-DOF).
+Contiene el gemelo digital en **MuJoCo** del robot humanoide **Hiwonder AiNex (Nelson)** de 24-DOF, las **3 políticas PPO entrenadas** (Marcha Bípeda, Standup en 5 modos y Navegación/Exploración 360°), el pipeline de **percepción monocular acelerado por GPU CUDA** (`Depth-Anything-V2-Metric`), el **HUD en vivo desacoplado (~25 FPS)** y las herramientas de despliegue al robot físico.
 
-Este subsistema comprende:
-1. **Gemelo Digital de Alta Fidelidad Física:** Modelo cinemático y dinámico exacto (`assets/ainex.xml`), mallas STL, adaptador de pulsos `[0, 1000]` a radianes y modelo dinámico de servomotores inteligentes serie LX-16A.
-2. **Entornos de Aprendizaje por Refuerzo (Gymnasium):** Implementación de `AiNexBipedalEnv` bajo la API estándar de Gymnasium, con 42 observaciones propioceptivas y 12 acciones normalizadas para control de piernas.
-3. **Pipeline de Entrenamiento PPO (Stable-Baselines3):** Vectorización en CPU con 4 procesos concurrentes (`SubprocVecEnv`), normalización con `VecNormalize`, monitoreo con TensorBoard y optimización de hiperparámetros condicional con Optuna.
-4. **Exportación Sim-to-Real (ONNX):** Conversión de políticas entrenadas a formato ONNX para su ejecución directa sobre la Raspberry Pi 4B del robot real.
-5. **Servidor Interactivo de Simulación:** Emulación de sockets TCP (puerto 9000) y streaming de cámara sintética HTTP (puerto 8080) para pruebas cerradas en loopback (`127.0.0.1`).
+> 📚 **Toda la documentación técnica de este subsistema está consolidada en [`docs/RL_SIMULATION_AND_TRAINING.md`](../docs/RL_SIMULATION_AND_TRAINING.md).**
+> Consulte también el [Manual de Uso](../docs/USER_GUIDE.md) y la [Auditoría del Robot Físico](../docs/PHYSICAL_ROBOT_AUDIT.md).
 
 ---
 
@@ -15,21 +11,20 @@ Este subsistema comprende:
 
 ```text
 rl_simulation/
-├── .venv/                         # Entorno virtual Python 3.13 aislado (MuJoCo, Torch, Gymnasium, SB3)
-├── assets/                        # Modelos MuJoCo (ainex.xml, ainex.urdf, mallas STL, action_groups)
-├── bridge/                        # Servidores mock TCP, cámara sintética y marcha analítica
-├── config/                        # Parámetros de actuadores, calibración y selección de backend
-├── core/                          # Adaptador de pulsos de servo y modelo físico de actuadores
-├── docs/                          # Hoja de ruta técnica de entrenamiento y diseño de recompensas
-├── logs/                          # Reportes de validación, curvas de TensorBoard y checkpoints
-├── scripts/                       # Lanzadores interactivos, validación visual y reproducción
-├── tests/                         # Suite de pruebas automatizadas de simulación e integración
-├── requirements_rl.txt            # Dependencias aisladas del subsistema de simulación
-└── README.md
+├── assets/         # Modelo físico inmutable (ainex.xml), scene.xml, scene_obstacles.xml, scene_multi4.xml, STL y .d6a
+├── bridge/         # InteractiveVoiceSimulationServer, SyntheticCameraServer, SimulatedGait/Standup y RLPolicyController
+├── config/         # servo_calibration.yaml (24-DOF), actuator_params.yaml y simulation_backend.yaml
+├── core/           # pulse_adapter.py y servo_model.py
+├── perception/     # depth_bridge.py (CUDA/CPU), explore_controller.py (FSM+PPO) y explore_hud.py (25 FPS)
+├── rl/             # Entornos Gymnasium y entrenamiento PPO: locomotion/, standup/, navigation/, common/
+├── logs/           # Checkpoints finales (.zip + .pkl), TensorBoard, media y calibration_archive/
+├── scripts/        # Lanzadores .ps1 (simulación, físico, despliegue SSH) y utilidades de calibración
+├── tests/          # Suite de regresión (137+ pruebas automatizadas en pytest)
+└── requirements_rl.txt
 ```
 
----
-
-## Documentación Clave
-- **Hoja de Ruta de Entrenamiento:** `docs/hoja_de_ruta_entrenamiento_rl.md`
-- **Requerimientos:** `requirements_rl.txt`
+## Comandos Clave
+- **Simulación interactiva con voz y RL:** `.\rl_simulation\scripts\run_voice_simulation.ps1 -UseRL -Obstacles -CameraPort 8085`
+- **Calibración física sin movimiento:** `.\rl_simulation\scripts\run_voice_physical.ps1 -RobotIP 192.168.149.1 -DryRun`
+- **Despliegue del servidor a la Raspberry Pi:** `.\rl_simulation\scripts\deploy_robot_server.ps1 -RobotIP 192.168.149.1`
+- **Suite de pruebas:** `.\rl_simulation\.venv\Scripts\python.exe -m pytest rl_simulation\tests -q`
