@@ -193,7 +193,7 @@ def render_hud_frame(
     h, w = vis.shape[:2]
 
     if telemetry is not None and telemetry.sectors is not None and len(telemetry.sectors) == 16:
-        y0, y1, y2 = int(h * 0.22), int(h * 0.56), int(h * 0.88)
+        y0, y1, y2 = int(h * 0.22), int(h * 0.56), int(h * 0.91)
         col_edges = np.linspace(0, w, 9, dtype=np.int32)
         max_r = float(telemetry.max_range_m)
         clear_thresh_m = max_r - 0.05

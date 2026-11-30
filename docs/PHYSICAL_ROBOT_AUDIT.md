@@ -80,3 +80,47 @@ Durante la auditoría física y las primeras pruebas en laboratorio se descubrie
   - Acoplamiento continuo `x ↔ rot` antes de la rampa suave (`VEL_SLEW_X_PER_S = 0.012 m/s`, `VEL_SLEW_ROT_PER_S = 5.0°/s`).
   - Pausa neutra de **`0.30 s`** (`VEL_SIGN_FLIP_HOLD_S`) al invertir sentido de giro (`+rot ↔ -rot`).
   - **Guardia de equilibrio en lazo cerrado (`ImuBalanceGuard`):** suscrito a ROS `/imu`; si `|Δroll|` o `|Δpitch|` supera **`11.0°`**, neutraliza el paso a `(3, 0, 0, 0)` durante al menos **`0.45 s`** hasta recuperar `< 5.5°` (tope `2.0 s` anti-bloqueo).
+
+---
+
+## 5. Auditoría de Cámara Monocular y Detección de Objetos Pequeños / Cercanos
+
+Durante las pruebas con Nelson físico se identificó un fenómeno propio de robots humanoides con una sola cámara en la cabeza: **los objetos más bajos que el robot (cajas pequeñas, zapatos, botellas, patas delgadas) se detectan bien a media distancia (`0.70–1.50 m`), pero pueden perderse al quedar muy cerca (`< 0.45 m`)**. A continuación se documentan sus causas físicas/algorítmicas, las mejoras aplicadas y las vías de evolución futura.
+
+### 5.1. Desde dónde se mide la distancia real
+- La distancia que reporta el sistema y el HUD es la **distancia euclidiana en línea recta desde el lente óptico de la cámara de la cabeza (`head_cam`, altura `h ≈ 33.8 cm`) hasta la superficie del objeto** (no desde la punta de los pies sobre el piso).
+- En obstáculos a altura media/alta (paredes, sillas, mesas, personas), el rayo es casi horizontal y coincide con la distancia medida con metro desde el torso.
+- En objetos bajos apoyados en el piso, el rayo baja en diagonal: un objeto a `50 cm` horizontales frente al robot equivale a $\sqrt{0.50^2 + 0.30^2} \approx 0.58\text{ m}$ desde la cámara (`1.00 m` horizontal $\approx 1.04\text{ m}$).
+
+### 5.2. Problemas Detectados (5 Causas Encadenadas)
+
+| # | Problema Detectado | Qué lo Genera |
+|:-:|:---|:---|
+| **1** | **Auto-borrado por contaminación de la escala del piso** | En `raw_to_metric_depth()`, el anclaje usaba la mediana (`P50`) de la franja inferior `76%–88%`. Al acercarse un objeto pequeño a `30–55 cm`, entraba en esa franja, bajaba `P50`, inflaba `_last_floor_scale` y empujaba su propia profundidad hasta que la máscara de piso lo borraba como `LIBRE`. |
+| **2** | **Punto ciego óptico + recorte inferior `y2`** | Con la cámara fija en `servo_explora = 480` (`tilt = -18°`, `FOVy = 60°`), el borde físico inferior de la imagen (`y = 1.00`) solo ve el suelo desde **`30.4 cm`**. Además, recortar la banda inferior en `y2 = 0.88` descartaba el último `12%` y subía el punto ciego efectivo a **`37.9 cm`**. |
+| **3** | **Techo ciego de altura por máscara de piso (`floor_margin_ratio = 0.80`)** | Por triángulos semejantes ($d_{\text{obj}} / d_{\text{piso}} = 1 - H / h_{\text{cámara}}$), un colchón del `20%` necesario para absorber el cabeceo al caminar implica que **objetos `< 6.8 cm` de alto quedan geométricamente dentro del margen del piso**, y objetos de `8–12 cm` quedan cerca de la frontera por el suavizado de bordes de la red neuronal. |
+| **4** | **Baja sensibilidad espacial de `P10` en celdas grandes** | Cada recuadro inferior cubre ~`80×154 px`. Con percentil `P10`, un objeto pequeño o delgado que cubra menos del `10%` del área de la celda (ej. `6–8%`) quedaba opacado por los píxeles de piso borrado (`2.00 m`). |
+| **5** | **Desaparición súbita al entrar al punto ciego inferior** | Si un objeto bajo pasa a `< 30 cm` y sale físicamente por debajo del borde de la cámara, el recuadro vuelve inmediatamente a `LIBRE`, permitiendo que el robot avance sobre él si no existe retención temporal. |
+
+### 5.3. Mejoras Implementadas (Conservadoras para Marcha Dinámica)
+
+Para mejorar la detección de objetos pequeños **sin generar falsos positivos en movimiento** (cabeceo al caminar, reflejos en baldosas, personas cruzando y muebles fijos), se aplicó un paquete quirúrgico en el PC Host (`depth_bridge.py`, `explore_controller.py`, `explore_hud.py`):
+
+1. **Anclaje de escala inmune a objetos cercanos y cabeceo ([`depth_bridge.py`](../rl_simulation/perception/depth_bridge.py)):**
+   - Se reemplazó `P50` por **`P72`** en la franja `76%–88%` (prioriza píxeles de piso más lejanos sin exponerse a reflejos extremos de `P85+`).
+   - **Guardia de uniformidad (`P75 / P25 <= 1.35`):** cuando un objeto o pierna invade la zona baja y dispara la dispersión lateral, la escala **se congela** en el último valor limpio.
+   - **Suavizado EMA lento (`0.80` anterior + `0.20` nueva):** elimina saltos de escala cuadro a cuadro por el cabeceo de la marcha.
+2. **Banda inferior afinada conservando el `20%` de colchón anti-cabeceo ([`depth_bridge.py`](../rl_simulation/perception/depth_bridge.py), [`explore_hud.py`](../rl_simulation/perception/explore_hud.py)):**
+   - Extensión moderada de la banda inferior de `y2 = 0.88` a **`y2 = 0.91`** (acerca el alcance efectivo de `37.9 cm` a `~35.1 cm` sin entrar en la zona extrema `0.94` propensa a suelo fantasma al cabecear).
+   - Percentil espacial **`P6`** exclusivamente en la banda inferior (`P10` se mantiene arriba), manteniendo intactos **`floor_margin_ratio = 0.80`** y la **mediana temporal de 3 frames**.
+3. **Micro-memoria estricta de objeto bajo en punto ciego ([`explore_controller.py`](../rl_simulation/perception/explore_controller.py)):**
+   - Si un obstáculo **bajo** (`min_lower_center < 0.60 m` con banda superior despejada `> 1.20 m`) salta bruscamente a `LIBRE` (`>= 1.60 m`) viniendo de **`CRUISE` recto** (o en los primeros `0.40 s` tras salir de `CRUISE`), se activa una retención corta de giro (`0.75 s`) para rodearlo en vez de pisarlo.
+   - **Protección contra sobre-giro:** jamás se dispara durante giros normales alrededor de paredes, sillas o esquinas (`EVADE/PIVOT > 0.40 s`) ni cuando el obstáculo también ocupa la banda superior.
+
+> [!NOTE]
+> **Compromisos evitados intencionalmente:** no se subió `floor_margin_ratio` globalmente a `0.85` ni `y2` a `0.94` porque, aunque en pruebas estáticas (`Dry-Run`) detectan objetos más bajos, durante la marcha real reducen el colchón contra cabeceo y reflejos del piso. Queda disponible `-FloorMargin` en `run_voice_physical.ps1` para calibración en superficies mate.
+
+### 5.4. Posibles Mejoras Futuras (Software y Hardware)
+- **Calibración óptica opcional:** bajar `servo_explora` de `480` a `465` (`tilt ≈ -21.5°`) reduce el punto ciego físico frente a los pies de `38 cm` a `~29.5 cm` si el entorno tiene pocos obstáculos altos.
+- **Detección de gradiente vertical local:** complementar la máscara de piso detectando escalones bruscos de profundidad ($\Delta d / \Delta y$) en el mapa crudo para captar objetos de `4–7 cm` sin subir el margen global.
+- **Mejora definitiva por hardware (eliminación total del punto ciego `< 30 cm`):** añadir un sensor de corto alcance en el pecho/cintura (ToF láser **VL53L1X / VL53L5CX** I2C o ultrasónico) apuntando a la zona de `5–45 cm` frente a los zapatos, fusionado en el servidor ROS con los 16 sectores de visión monocular.

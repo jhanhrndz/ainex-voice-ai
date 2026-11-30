@@ -172,6 +172,9 @@ class ExploreSim2RealController:
         self._cruise_since_t: Optional[float] = None
         self._obs_confirm_count: int = 0
         self._forced_pivot_until_t: float = 0.0
+        self._blindspot_hold_until_t: float = 0.0
+        self._prev_low_close: bool = False
+        self._prev_low_evade_dir: float = 0.0
         self._yield_start_t: float = 0.0
         self._last_yield_t: float = -1e9
         self._prev_min_upper_center: Optional[float] = None
@@ -221,6 +224,9 @@ class ExploreSim2RealController:
         self._cruise_since_t = None
         self._obs_confirm_count = 0
         self._forced_pivot_until_t = 0.0
+        self._blindspot_hold_until_t = 0.0
+        self._prev_low_close = False
+        self._prev_low_evade_dir = 0.0
         self._yield_start_t = 0.0
         self._last_yield_t = -1e9
         self._prev_min_upper_center = None
@@ -295,6 +301,7 @@ class ExploreSim2RealController:
         r = np.minimum(r_upper, r_lower)
 
         min_upper_center = float(np.min(r_upper[2:6]))
+        min_lower_center = float(np.min(r_lower[2:6]))
         min_center = float(np.min(r[2:6]))
         min_wide = float(np.min(r[1:7]))
         min_all = float(np.min(r))
@@ -314,6 +321,43 @@ class ExploreSim2RealController:
         needs_head_scan = False
         should_pause = False
         in_forced_pivot = now < self._forced_pivot_until_t
+        in_blindspot_hold = now < self._blindspot_hold_until_t
+
+        # Strict low-object blind-spot micro-memory:
+        # Only triggers if a LOW obstacle (<0.60m in lower center while upper band is clear >1.20m)
+        # abruptly jumps to LIBRE (>=1.60m) while walking straight (CRUISE or <=0.40s after leaving
+        # CRUISE before any real turn could move it laterally). Never triggers during normal turns.
+        just_left_straight = (
+            self.state == "EVADE"
+            and (now - self._evade_start_t) <= 0.40
+            and not in_blindspot_hold
+        )
+        straight_cruise = (
+            self.state == "CRUISE"
+            and (self._prev_cmd is None or abs(float(self._prev_cmd[2])) < 0.22)
+        )
+        low_object_vanished = (
+            self._prev_low_close
+            and (straight_cruise or just_left_straight)
+            and min_lower_center >= 1.60
+            and min_upper_center > 1.20
+        )
+        if low_object_vanished:
+            self.state = "EVADE"
+            if self._evade_dir == 0.0:
+                self._evade_dir = self._prev_low_evade_dir or (1.0 if left_score >= right_score else -1.0)
+            self._evade_start_t = now
+            self._clear_since_t = None
+            self._cruise_since_t = None
+            self._obs_confirm_count = 0
+            self._blindspot_hold_until_t = now + 0.75
+            in_blindspot_hold = True
+            self._prev_low_close = False
+        elif (straight_cruise or just_left_straight) and min_lower_center < 0.60 and min_upper_center > 1.20:
+            self._prev_low_close = True
+            self._prev_low_evade_dir = 1.0 if left_score >= right_score else -1.0
+        else:
+            self._prev_low_close = False
 
         # ------------------------------------------------------------------
         # Wall-clock 4-State Machine: CRUISE -> YIELD -> EVADE/PIVOT -> HEAD_SCAN
@@ -389,7 +433,7 @@ class ExploreSim2RealController:
                 self._forced_pivot_until_t = now
                 in_forced_pivot = False
 
-            if corridor_clear and not in_forced_pivot:
+            if corridor_clear and not in_forced_pivot and not in_blindspot_hold:
                 if self._clear_since_t is None:
                     self._clear_since_t = now
                 elif (now - self._clear_since_t) >= needed_confirm_s:
@@ -404,6 +448,7 @@ class ExploreSim2RealController:
                 self._clear_since_t = None
                 if (
                     not in_forced_pivot
+                    and not in_blindspot_hold
                     and (now - self._evade_start_t) >= self.stuck_scan_timeout_s
                 ):
                     self.state = "HEAD_SCAN"
@@ -452,7 +497,7 @@ class ExploreSim2RealController:
         else:
             # EVADE or HEAD_SCAN: locked direction, progressive slowdown, early pivot
             turn_dir = self._evade_dir if self._evade_dir != 0.0 else (1.0 if left_score >= right_score else -1.0)
-            close_pivot = in_forced_pivot or (min_center <= 0.78) or (min_wide <= 0.64)
+            close_pivot = in_forced_pivot or in_blindspot_hold or (min_center <= 0.78) or (min_wide <= 0.64)
             if close_pivot:
                 prior_cmd = np.array([-0.82, 0.16 * turn_dir, turn_dir * 0.95], dtype=np.float32)
                 raw_cmd = np.clip(prior_cmd + 0.20 * residual_action, -1.0, 1.0).astype(np.float32)

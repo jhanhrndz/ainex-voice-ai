@@ -275,3 +275,78 @@ def test_explore_hud_render_with_and_without_heatmap():
 
     frame_wait = render_hud_frame(rgb, telemetry=None, show_heatmap=True, hud_fps=0.0)
     assert frame_wait.shape == (480, 880, 3)
+
+
+def test_floor_anchor_immune_to_close_small_object_invasion():
+    """Verify a small close object entering rows 76%..88% does not inflate scale or erase itself."""
+    bridge = DepthPerceptionBridge(backend="depth_anything_metric", lazy_load=True, iir_alpha=1.0, median_window=1)
+    h, w = 210, 280
+    fp = bridge._get_expected_floor_depth(h)
+
+    # Frame 1: unobstructed clean floor at 5x raw scale -> anchors to 0.20
+    raw_floor = np.repeat((np.minimum(fp, 2.0) * 5.0)[:, None], w, axis=1).astype(np.float32)
+    dm1 = bridge.raw_to_metric_depth(raw_floor)
+    assert bridge._last_floor_scale == pytest.approx(0.20, rel=0.05)
+    assert np.allclose(bridge.extract_16_sectors(dm1, apply_floor_mask=True), 1.0, atol=1e-2)
+
+    # Frame 2: small close object at 0.35m (raw=1.75) invades center 45% of bottom strip 70%..90%
+    raw_with_obj = raw_floor.copy()
+    raw_with_obj[int(h * 0.70) : int(h * 0.90), int(w * 0.28) : int(w * 0.72)] = 1.75
+    dm2 = bridge.raw_to_metric_depth(raw_with_obj)
+    # Scale must remain anchored (~0.20), not inflated by the invading close object!
+    assert bridge._last_floor_scale == pytest.approx(0.20, rel=0.08)
+    sectors2 = bridge.extract_16_sectors(dm2, apply_floor_mask=True)
+    # Center lower sectors (10..13) must detect the close object (< 0.45m)
+    assert float(np.min(sectors2[10:14]) * bridge.max_range_m) < 0.45
+
+
+def test_lower_band_p6_detects_small_thin_object():
+    """Verify P6 in lower band detects a small object covering ~7.5% of a sector while empty floor stays clear."""
+    bridge = DepthPerceptionBridge(backend="depth_anything_metric", lazy_load=True, iir_alpha=1.0, median_window=1)
+    h, w = 200, 320
+    depth_map = np.full((h, w), 2.0, dtype=np.float32)
+    # Lower band is rows 56%..91% = 70 rows; column width = 40 px -> 2800 px per sector.
+    # Place small 15x15 px (~8% area) object at 0.44m inside center-left lower sector
+    depth_map[130:145, 130:145] = 0.44
+    sectors = bridge.extract_16_sectors(depth_map, apply_floor_mask=False)
+    assert float(np.min(sectors[8:16]) * bridge.max_range_m) == pytest.approx(0.44, abs=0.02)
+    assert np.all(sectors[0:8] > 0.99)
+
+
+def test_blindspot_micro_memory_triggers_only_on_low_vanish_from_straight_cruise():
+    """Verify 0.75s blind-spot hold triggers when a low object vanishes from straight CRUISE, not after turning."""
+    from rl_simulation.perception.explore_controller import ExploreSim2RealController
+
+    ctrl = ExploreSim2RealController(require_policy=False, clear_confirm_s=0.35)
+    clear = np.ones(16, dtype=np.float32)
+
+    # 1. Straight CRUISE
+    c0 = ctrl.compute_command(clear, now_s=1.0)
+    assert c0.state == "CRUISE"
+
+    # 2. Low close obstacle appears in lower center (0.48m), upper clear (2.0m)
+    low_obs = np.ones(16, dtype=np.float32)
+    low_obs[11:13] = 0.24  # 0.48m
+    c1 = ctrl.compute_command(low_obs, now_s=1.1)
+    assert c1.state == "PIVOT"
+
+    # 3. 0.1s later, low object drops below camera edge -> jumps to LIBRE (2.0m)
+    c2 = ctrl.compute_command(clear, now_s=1.2)
+    assert c2.state == "PIVOT"
+    # Even at +0.60s (past clear_confirm_s=0.35s), must still hold PIVOT during the 0.75s blind-spot window
+    c3 = ctrl.compute_command(clear, now_s=1.80)
+    assert c3.state == "PIVOT"
+    # After 0.75s hold expires (1.95s) + confirm (0.35s) -> cleanly resumes CRUISE
+    ctrl.compute_command(clear, now_s=2.00)
+    c4 = ctrl.compute_command(clear, now_s=2.45)
+    assert c4.state == "CRUISE"
+
+    # 4. Contrast case: tall obstacle cleared after 1.0s of turning must NOT trigger blind-spot hold
+    ctrl.reset()
+    tall_obs = np.ones(16, dtype=np.float32)
+    tall_obs[2:6] = 0.25
+    tall_obs[10:14] = 0.25
+    ctrl.compute_command(tall_obs, now_s=10.0)
+    ctrl.compute_command(tall_obs, now_s=11.0)
+    ctrl.compute_command(clear, now_s=11.1)
+    assert ctrl._blindspot_hold_until_t <= 11.1

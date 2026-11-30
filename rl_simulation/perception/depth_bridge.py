@@ -393,6 +393,7 @@ class DepthPerceptionBridge:
         self._sector_history: Deque[np.ndarray] = deque(maxlen=self.median_window)
         self._floor_profile_cache: dict[tuple[int, float], np.ndarray] = {}
         self._last_floor_scale: float = float(self.spec.get("metric_scale_nominal", 1.0))
+        self._floor_scale_initialized: bool = False
 
         if not lazy_load:
             self._ensure_session()
@@ -402,6 +403,7 @@ class DepthPerceptionBridge:
         self._prev_sectors = None
         self._sector_history.clear()
         self._last_floor_scale = float(self.spec.get("metric_scale_nominal", 1.0))
+        self._floor_scale_initialized = False
 
     def close(self) -> None:
         """Release ONNX Runtime session and free GPU VRAM arena cleanly."""
@@ -562,10 +564,25 @@ class DepthPerceptionBridge:
                 valid_rows = np.isfinite(strip_fp[:, 0]) & (strip_fp[:, 0] > 0.05)
                 if np.any(valid_rows):
                     strip_ratio = raw[s0:s1, :][valid_rows, :] / strip_fp[valid_rows, :]
-                    est_inv_scale = float(np.median(strip_ratio))
-                    scale = float(np.clip(1.0 / max(est_inv_scale, 1e-4), 0.08, 1.50))
-                    if update_floor_anchor:
-                        self._last_floor_scale = scale
+                    # Use P72 (farther floor pixels) instead of P50 so a small close object entering
+                    # the lower strip cannot inflate scale and erase itself; freeze scale when the
+                    # strip has high lateral spread (P75/P25 > 1.35) and smooth clean updates via EMA.
+                    p25, p72, p75 = np.percentile(strip_ratio, [25, 72, 75])
+                    is_uniform_floor = (float(p75) / max(float(p25), 1e-4)) <= 1.35
+                    cand_scale = float(np.clip(1.0 / max(float(p72), 1e-4), 0.08, 1.50))
+
+                    if not self._floor_scale_initialized:
+                        scale = cand_scale
+                        if update_floor_anchor:
+                            self._last_floor_scale = scale
+                            self._floor_scale_initialized = True
+                    elif is_uniform_floor:
+                        scale = 0.80 * self._last_floor_scale + 0.20 * cand_scale
+                        if update_floor_anchor:
+                            self._last_floor_scale = scale
+                    else:
+                        # Small/close object or legs invading lower strip: freeze last clean floor scale
+                        scale = self._last_floor_scale
                 else:
                     scale = self._last_floor_scale
             else:
@@ -628,7 +645,7 @@ class DepthPerceptionBridge:
 
         y0 = int(h * 0.22)
         y1 = int(h * 0.56)
-        y2 = int(h * 0.88)
+        y2 = int(h * 0.91)
         bands = (work[y0:y1, :], work[y1:y2, :])
 
         # Columns in image go left (+yaw) -> right (-yaw); reverse so sector 0 = right (-38 deg), sector 7 = left (+38 deg)
@@ -636,6 +653,9 @@ class DepthPerceptionBridge:
         sectors = np.ones(16, dtype=np.float32)
 
         for band_idx, band in enumerate(bands):
+            # Upper band keeps P10 (ORION); lower band uses P6 so small/thin objects (6-10% cell area)
+            # are detected reliably while keeping the 20% floor margin + 3-frame median spike guard.
+            pct = 10 if band_idx == 0 else 6
             for s in range(8):
                 img_col_idx = 7 - s
                 c0, c1 = int(col_edges[img_col_idx]), int(col_edges[img_col_idx + 1])
@@ -643,8 +663,7 @@ class DepthPerceptionBridge:
                 if patch.size == 0:
                     dist_m = self.max_range_m
                 else:
-                    # 10th percentile of distance == ORION's 90th percentile of closeness
-                    dist_m = float(np.percentile(patch, 10))
+                    dist_m = float(np.percentile(patch, pct))
                 sectors[band_idx * 8 + s] = float(np.clip(dist_m / self.max_range_m, 0.0, 1.0))
 
         # 3-frame temporal median spike rejection (eliminates isolated 1-frame stride/floor glitches

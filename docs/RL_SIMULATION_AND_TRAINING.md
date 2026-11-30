@@ -98,16 +98,16 @@ Este paquete reemplaza completamente el LiDAR sintético de entrenamiento por la
    - **`depth_anything_metric` (por defecto):** `Depth-Anything-V2-Metric-Hypersim-Small` (`CodeChefJeff/depth2depth-vits-hypersim`, `280×210`, profundidad métrica lineal directa). En **GTX 1650 Ti (CUDA 13.0 + cuDNN 9)** corre en **`18.6 ms` mediana** (`26.7 ms` E2E), con tope de arena de `768 MB` y warmup de 1 frame al cargar.
    - **`depth_anything_relative`:** `onnx-community/depth-anything-v2-small` INT8 (`224×224`, calibración afín inversa).
    - **`midas_orion`:** `Heliosoph/midas-small-onnx` (`256×256`, familia ORION).
-3. **Anclaje geométrico al piso y guardia de pared vertical:** ajusta la escala métrica contra la perspectiva conocida del suelo (`h ≈ 0.338 m`, `tilt = -26.8°` sim / `-18.0°` físico) cuando detecta pendiente (`slope > 1.15`), y congela la última escala válida si el robot está pegado frente a una pared vertical lisa.
+3. **Anclaje geométrico al piso inmune a objetos cercanos:** ajusta la escala métrica contra la perspectiva conocida del suelo (`h ≈ 0.338 m`, `tilt = -26.8°` sim / `-18.0°` físico) usando **`P72`**, guardia de uniformidad (`P75/P25 <= 1.35`) y suavizado **EMA (`0.20`)** cuando hay pendiente (`slope > 1.15`); congela la última escala limpia si un objeto invade la franja baja o frente a paredes verticales lisas.
 4. **Máscara de piso plano + filtros temporales:**
-   - Clasifica el piso caminable (`>= floor_margin_ratio × perfil_piso`, protegido por `fg_wall_occluded`) como despejado (`2.0 m`) y conserva intacta la distancia real de cualquier objeto que sobresalga.
-   - Extrae 16 sectores por **percentil 10**, aplica **mediana temporal de 3 frames** en banda inferior (rechaza cabeceo de pasos), **bypass de frenado rápido en 1 frame** en banda superior central (`< 0.60 m` para personas cruzando) y suavizado **IIR (`α = 0.65`)**.
+   - Clasifica el piso caminable (`>= floor_margin_ratio × perfil_piso`, default `0.80` con `20%` de colchón anti-cabeceo y guardia `fg_wall_occluded`) como despejado (`2.0 m`) y conserva intacta la distancia real de cualquier objeto que sobresalga.
+   - Extrae 16 sectores (`22%–56%` banda superior con **`P10`**, `56%–91%` banda inferior con **`P6`** para objetos pequeños/delgados), aplica **mediana temporal de 3 frames** en banda inferior (rechaza cabeceo de pasos), **bypass de frenado rápido en 1 frame** en banda superior central (`< 0.60 m` para personas cruzando) y suavizado **IIR (`α = 0.65`)**.
 
 ### 4.2. `explore_controller.py` (`ExploreSim2RealController`)
 Máquina de estados en tiempo real acoplada al residual PPO (`10 Hz` en GPU):
 - **`CRUISE`:** avance fluido con repulsión lateral suave ante paredes paralelas (`r[0..1]`/`r[6..7] < 0.72 m`).
 - **`YIELD` (`0.90 s`, cooldown `5.0 s`):** pausa cortés (`parar`) cuando una persona entra bruscamente en un corredor previamente libre (`>1.05 m → <0.58 m`).
-- **`EVADE` / `PIVOT`:** giro comprometido al detectar obstáculo frontal (`<0.98 m` × 2 frames o `<0.68 m` inmediato) hasta confirmar salida libre (`>1.12 m` centro y `>0.72 m` amplio durante `0.45 s`).
+- **`EVADE` / `PIVOT`:** giro comprometido al detectar obstáculo frontal (`<0.98 m` × 2 frames o `<0.68 m` inmediato) hasta confirmar salida libre (`>1.12 m` centro y `>0.72 m` amplio durante `0.45 s`). Incluye **micro-memoria estricta de punto ciego (`0.75 s`)** únicamente cuando un objeto bajo (`<0.60 m` abajo con banda superior `>1.20 m`) desaparece de golpe a `>=1.60 m` viniendo de `CRUISE` recto.
 - **`HEAD_SCAN`:** si tras **`6.5 s`** en evasión el frente sigue bloqueado, detiene las piernas, gira la cabeza Izquierda → Derecha → Centro midiendo despeje lateral compensado (`-21.9°`), elige el lado más libre y mantiene memoria anti-ping-pong de `15 s` (máximo 2 continuaciones) para escapar de esquinas de `120°–180°`.
 
 ### 4.3. `explore_hud.py` (`ExploreHUD`)
