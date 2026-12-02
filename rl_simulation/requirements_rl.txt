@@ -1,19 +1,24 @@
-# Dependencias del Subsistema de Simulación y Aprendizaje por Refuerzo (rl_simulation/)
-# Entorno probado: Python 3.13 (Windows x86_64) en rl_simulation/.venv
+# Dependencias del Subsistema de Simulación, Percepción Sim-to-Real y RL (rl_simulation/)
+# Portable entre Python 3.10 - 3.13 (Windows / Linux)
 
-# Motor de Física y Simulación
-mujoco==4.0.0
-numpy==2.5.4
-PyYAML==6.0.3
-pillow==13.0.0
-opencv-python==5.0.0.93
+# Motor de Física y Simulación (Gemelo Digital MuJoCo 24-DOF)
+mujoco>=3.2.0
+numpy>=1.26.0
+PyYAML>=6.0.0
+Pillow>=10.0.0
+opencv-python>=4.8.0
 
-# Frameworks de Aprendizaje por Refuerzo (Fase de Entrenamiento)
-gymnasium==1.4.0
-imageio>=2.38.0
-stable-baselines3>=2.5.0
+# Percepción Monocular Sim-to-Real (Depth-Anything-V2-Metric / MiDaS ONNX + ExploreHUD)
+# Nota GPU NVIDIA: para aceleración CUDA (~19 ms), desinstala `onnxruntime` e instala `onnxruntime-gpu`.
+onnxruntime>=1.18.0
+huggingface_hub>=0.24.0
+
+# Frameworks de Aprendizaje por Refuerzo (Tareas 1, 2 y 3 PPO)
+gymnasium>=1.0.0
+stable-baselines3>=2.4.0
+imageio>=2.34.0
 tensorboard>=2.15.0
 optuna>=3.6.0
 
 # Pruebas Unitarias y Validación
-pytest==9.2.0
+pytest>=8.0.0

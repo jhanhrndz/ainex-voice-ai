@@ -1,26 +1,30 @@
-# Dependencias del Subsistema de Interacción y Voz (voice_system/)
-# Probado en Windows 11 (Python 3.10+) con aceleración NVIDIA CUDA
+# Dependencias del Subsistema de Interacción por Voz y Visión (voice_system/)
+# Portable entre Python 3.10 - 3.13 (Windows / Linux)
 
-# Procesamiento de Audio, Reconocimiento (ASR) y Síntesis (TTS)
+# Procesamiento de Audio, VAD (Silero), ASR (Faster-Whisper + Google) y TTS
 torch>=2.0.0
 sounddevice>=0.4.6
 faster-whisper>=1.0.0
 SpeechRecognition>=3.10.0
+standard-aifc>=3.13.0; python_version >= "3.13"
+audioop-lts>=0.2.1; python_version >= "3.13"
 gTTS>=2.5.0
 pyttsx3>=2.90
+pywin32>=306; sys_platform == "win32"
 
-# Visión Artificial y Procesamiento de Imágenes
+# Visión Artificial (YuNet ONNX, CLAHE, HUD) y Configuración
 opencv-python>=4.8.0
-numpy>=1.24.0
+numpy>=1.26.0
 Pillow>=10.0.0
+python-dotenv>=1.0.0
 
 # Procesamiento de Lenguaje Natural y Coincidencia Difusa
 rapidfuzz>=3.0.0
 
 # Aceleración NVIDIA CUDA (cuBLAS & cuDNN para Faster-Whisper / CTranslate2 en GPU)
-nvidia-cublas-cu12>=12.1.0
-nvidia-cudnn-cu12>=9.0.0
-nvidia-cuda-nvrtc-cu12>=12.1.0
+nvidia-cublas-cu12>=12.1.0; sys_platform == "win32" or sys_platform == "linux"
+nvidia-cudnn-cu12>=9.0.0; sys_platform == "win32" or sys_platform == "linux"
+nvidia-cuda-nvrtc-cu12>=12.1.0; sys_platform == "win32" or sys_platform == "linux"
 
-# Cliente de Red HTTP y Streaming
+# Cliente de Red HTTP y Streaming (Ollama bajo demanda + cámara robot)
 requests>=2.31.0
