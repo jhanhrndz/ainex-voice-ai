@@ -48,9 +48,18 @@ MUJOCO_LOG.TXT
 .DS_Store
 Thumbs.db
 
-# Modelos pesados temporales y checkpoints de entrenamiento
+# Modelos pesados temporales y checkpoints intermedios de entrenamiento
 *.pt
 *.bin
 *.safetensors
-rl_simulation/logs/checkpoints/
+rl_simulation/logs/checkpoints/**
+!rl_simulation/logs/checkpoints/**/
+!rl_simulation/logs/checkpoints/locomotion/ainex_bipedal_baseline.zip
+!rl_simulation/logs/checkpoints/locomotion/ainex_vec_normalize.pkl
+!rl_simulation/logs/checkpoints/standup/ainex_standup_policy.zip
+!rl_simulation/logs/checkpoints/standup/ainex_standup_norm.pkl
+!rl_simulation/logs/checkpoints/navigation/ainex_explore_sim2real_policy.zip
+!rl_simulation/logs/checkpoints/navigation/ainex_explore_sim2real_norm.pkl
+!rl_simulation/logs/checkpoints/navigation/ainex_navigation_policy.zip
+!rl_simulation/logs/checkpoints/navigation/ainex_navigation_norm.pkl
 rl_simulation/logs/tensorboard/
